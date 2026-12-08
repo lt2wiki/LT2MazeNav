@@ -105,7 +105,7 @@ def _norm(a):
 class StatsPanel:
     RELOCATE_AFTER = 3
     MIN_MATCH = 0.75                # mean template fit of an accepted line
-    PAGE_NCC = 0.42                 # header dashes "----- " correlation for "a stats page is showing"
+    PAGE_NCC = 0.5                  # header dashes "----- " correlation for "a stats page is showing" (pages: 0.59+)
 
     def __init__(self, font=FONT):
         z = np.load(font)
@@ -238,16 +238,18 @@ class StatsPanel:
         return x, y, s0
 
     def any_page(self, bgr):
-        """Is some page of the debug stats showing? Every page has "----- Title -----" header lines. Looks for a
-        header's "----- " (dashes then a gap) at the scale the coordinates were last read at, or the usual ones."""
+        """Is some page of the debug stats showing? Every page is fixed-width text on a darkened box, with
+        "----- Title -----" header lines. Needs both: the text's character advance (no stats font, no page), then a
+        header's "----- " (dashes then a gap) at the scale the coordinates were last read at, or the measured one.
+        Without the first, ordinary scenery and other UI (the player list) matched the dashes often enough that
+        Shift+1 got pressed at a closed panel instead of Shift+F3 opening it."""
         if getattr(self, "_dash", None) is None:
             d = self.glyphs[self.chars.index("-")]
             self._dash = np.concatenate([d] * 5 + [np.zeros_like(d)], 1)
-        if self.loc:
-            scales = (self.loc[2],)
-        else:
-            adv = char_advance(bgr)
-            scales = (PITCH / adv,) if adv else (2.0, 1.0)
+        adv = char_advance(bgr)
+        if adv is None:
+            return False
+        scales = (self.loc[2],) if self.loc else (PITCH / adv,)
         return any(self.locate(bgr, scales=(s,), template="ncc", accept=self.PAGE_NCC, need=self.PAGE_NCC)
                    is not None for s in scales)
 

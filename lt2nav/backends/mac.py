@@ -94,12 +94,17 @@ class Keys:
     def __init__(self):
         self.down = set()
         self.t_change = {}
+        # the autopilot's keys come from a private source, so they stay out of the combined session key state
+        # that keystate.KeySampler reads to notice the player taking over; combos (Shift+F3, Shift+1) come from
+        # the HID system state source: Roblox no longer sees the Shift of a private-source combo (Shift+F3 then
+        # did nothing and Shift+1 equipped tool 1)
         self.src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+        self.combo_src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
 
-    def set(self, k, on):
+    def set(self, k, on, src=None):
         if on == (k in self.down):
             return
-        ev = Quartz.CGEventCreateKeyboardEvent(self.src, KEYCODES[k], bool(on))
+        ev = Quartz.CGEventCreateKeyboardEvent(src or self.src, KEYCODES[k], bool(on))
         Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGEventSourceUserData, TAG)
         # a posted Shift press doesn't carry over to later events from a private source: each event states the
         # modifiers itself; F-keys also carry the function-key flag, as the real keys do
@@ -115,15 +120,16 @@ class Keys:
         (self.down.add if on else self.down.discard)(k)
         self.t_change[k] = time.time()
 
-    def tap(self, k):
-        self.set(k, True); time.sleep(0.04); self.set(k, False)
+    def tap(self, k, src=None):
+        self.set(k, True, src); time.sleep(0.04); self.set(k, False, src)
 
     def combo(self, mod, k):
         """Press k with modifier mod held (e.g. "shift", "f3": Roblox's debug stats). A synthetic F3 is F3 whatever
         the keyboard's Fn / media-key setting (that only changes what the physical key sends)."""
-        self.set(mod, True); time.sleep(0.04)
-        self.tap(k)
-        time.sleep(0.04); self.set(mod, False)
+        src = self.combo_src
+        self.set(mod, True, src); time.sleep(0.04)
+        self.tap(k, src)
+        time.sleep(0.04); self.set(mod, False, src)
 
     def release_all(self):
         for k in list(self.down):

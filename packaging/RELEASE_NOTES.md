@@ -10,6 +10,17 @@ maze, with an optional autopilot.
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
 
+## What's new in 0.5.1
+
+Fixes for opening Roblox's debug stats automatically:
+- **macOS: Shift+F3 opens the stats again.** Roblox no longer saw the Shift in the app's key presses, so Shift+F3
+  did nothing, and Shift+1 (which steps through the stats pages) arrived as a plain 1 and kept equipping and
+  unequipping whatever is in your first slot, such as your axe. The keys now reach Roblox the way real ones do.
+- **Other text isn't taken for the stats.** Text like the player list in the corner could make the app think a stats
+  page was already open, so it stepped through pages instead of opening them (all platforms).
+- **It stops on the coordinates page.** While stepping through the pages it could go past the coordinates page
+  before noticing it, then loop round again several times (all platforms).
+
 ## What's new in 0.5
 
 - **Routes on the ground, not in straight lines.** Outside the maze, routes now follow the actual terrain: roads

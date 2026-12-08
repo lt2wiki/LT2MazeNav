@@ -356,7 +356,7 @@ class Worker(threading.Thread):
             self.latest = ((x, y, cw, ch), st)
 
     PANEL_WAIT = 3.0     # s in game without the coordinates before starting to open them
-    PAGE_STEP = 0.8      # s between key presses (time for the game to draw the result and us to read it)
+    PAGE_STEP = 1.0      # s between key presses (time for the game to draw the result and us to read it)
     MAX_OPENS = 2        # Shift+F3 presses (it toggles: never keep hammering it)
     MAX_PAGES = 10       # Shift+1 presses (cycles the stats pages; the coordinates are on "Streaming")
     RETRY_AFTER = 60.0   # s after a failed attempt before trying again
@@ -386,6 +386,11 @@ class Worker(threading.Thread):
             self._panel_wait = t
             return
         if t - self._panel_wait < (self.PANEL_WAIT if self._panel_state is None else self.PAGE_STEP):
+            if self._panel_state == "trying":
+                # look for the coordinates on every frame until the next press, not every PanelFeed.LOCATE_EVERY:
+                # otherwise the one look after a press came before the page changed, the next press went past
+                # the coordinates page, and it was only read off an older frame once it was already gone
+                self.panel.t_try = -1e9
             return
         try:
             if getattr(self, "_keys", None) is None:
