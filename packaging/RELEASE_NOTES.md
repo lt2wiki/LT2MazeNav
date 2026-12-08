@@ -10,6 +10,32 @@ maze, with an optional autopilot.
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
 
+## What's new in 0.5
+
+- **Routes on the ground, not in straight lines.** Outside the maze, routes now follow the actual terrain: roads
+  wherever there are roads, open ground where there aren't, never through rocks, water, up cliffs or under low
+  ceilings. Caves and tunnels count.
+- **Gates and tricks on the way.** Routes go over the toll bridge ("Pay Seranok $100 for the bridge"), through the
+  rocks that pile up at the Taiga entrance and the boulders dynamite clears, and into the Swamp across the
+  Rock Bridge, which you dynamite down from its ledge below the Volcano's peak. Each is marked on the map and announced.
+- **The ferry's real path.** Trips to the Tropics show the ferry crossing as a dashed line along the route the boat
+  actually takes.
+- **Better turn-by-turn.** Directions are worked out once per route, so they no longer change as you drive. They
+  announce turns at junctions, leaving and joining roads (with the side), clear turns across open ground, and
+  "then ..." for a manoeuvre that comes right after. Bends in a road aren't announced. The directions box shows
+  whenever there's a route, not only while the arrows are up.
+- Places no car can reach (a cliff top, the Lost Cave plateau) are routed to the nearest spot you can drive to, with
+  "the rest is on foot".
+- **Steadier arrows.** The camera pose is smoothed, and yaw and pitch settle when you slow down or stop, so the
+  arrows no longer bob while you're standing still. A bad reading of the debug stats can no longer throw your
+  position (or the height of the arrows) off: it's checked against the ground and against how far you could have moved.
+- **Less memory on macOS.** The maze's route data is kept in a compact form and the 3D model in half the space,
+  and captured frames are no bigger than needed.
+- **Fixes.** Reading the debug stats copes better when the camera moves (it looks near where the stats were before
+  scanning the whole window, and holds your last position for a moment). Large windows (2560 px and wider) read
+  correctly again. After a couple of seconds without a reading, "Position lost for a moment" now gives way to
+  "Open the debug stats" as it should. A changed maze never loads an old cached route graph.
+
 ## What's new in 0.4
 
 - **All of Lumberland.** The map now covers the whole island, using the

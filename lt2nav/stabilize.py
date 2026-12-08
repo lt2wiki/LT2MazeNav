@@ -130,6 +130,7 @@ class RouteAnchor:
         self.key = None
         self.idx = 0
         self.replans = 0
+        self.info = None         # the planner's description of self.full (Planner.info), if it gives one
 
     def update(self, car, door, dest, ahead=400.0):
         """World-space route from the car's projection onto the anchored route; None if no route today."""
@@ -147,9 +148,10 @@ class RouteAnchor:
         self.key = key
         self.idx = 0
         if r is None or len(r) < 2:
-            self.full = None
+            self.full = self.info = None
             return None
         self.full = r
+        self.info = getattr(self.router, "info", None)
         self.replans += 1
         j, foot, _ = _project_on(self.full, car, 0, min(len(r), 3 * self.window))
         self.idx = j

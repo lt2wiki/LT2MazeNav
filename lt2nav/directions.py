@@ -1,6 +1,11 @@
 """Turn-by-turn directions ("Turn right · 60 studs") from the route the engine plans.
 
-A turn is announced where the route's heading changes by more than STRAIGHT_DEG AND the player has a choice
+Outside the cave (the planner's route info says which part that is) the route follows roads and open ground:
+announced are turns at road junctions, leaving / joining a road (with the side), clear turns across open ground,
+and what the route itself needs done there (pay the bridge toll, dynamite a boulder, drive off a ledge, the
+Rock Bridge, the ferry), each with a "then" for the next one if it comes soon after. Bends in a road aren't.
+
+In the cave, a turn is announced where the route's heading changes by more than STRAIGHT_DEG AND the player has a choice
 there: a junction (three or more ways out within a few car lengths) or an open cave room. Bends in a corridor
 with only one way on aren't announced, like a sat-nav doesn't announce every curve in the road.
 
@@ -41,12 +46,26 @@ def classify(deg):
     return f"uturn_{side}", "Turn around"
 
 
+# outside the cave
+W_WINDOW = 16.0          # studs over which a turn's heading change is measured
+W_ROAD_TURN = 30.0       # smallest turn announced at a road junction
+W_OPEN_TURN = 50.0       # ... across open ground
+W_JUNCTION_R = 30.0      # a junction this close to the turn: it's at the junction
+W_MIN_ROAD = 90.0        # a stretch of road shorter than this doesn't count as one (crossing a road, a stub)
+W_MIN_OPEN = 60.0        # ... of open ground between roads (a gap between road parts, cutting a corner)
+W_CLUSTER = 40.0         # turns across open ground closer together than this are one (their net turn)
+START_QUIET = 20.0       # studs at the start of the route without turns (getting onto it from where you are)
+THEN_WITHIN = 80.0       # a manoeuvre this soon after the next one is shown with it ("then ...")
+EVENT_KIND = {"toll": "toll", "gate": "dynamite", "rockbridge": "dynamite", "drop": "drop", "walk": "walk"}
+
+
 class Directions:
-    def __init__(self, router, roads=None):
+    def __init__(self, router, nav=None):
         self.router = router
-        self.roads = roads             # outside the cave: the road graph (worldroute.RoadGraph)
+        self.nav = nav                 # outside the cave: the ground router (worldnav.WorldNav), for its junctions
         self._ways = {}
         self._A = None
+        self._plan = None
 
     # -------------------------------------------------------------------------------- junctions
     def _length_matrix(self):
@@ -86,43 +105,96 @@ class Directions:
         return n
 
     def is_choice(self, p, turn_deg):
-        """Worth announcing: a junction, or a clear turn (60°+) in an open room. Outside the cave: a road junction,
-        or a clear turn off the road (across open ground)."""
-        from .worldroute import in_cave
-        p = np.asarray(p, float)
-        if self.roads is not None and not in_cave(p):
-            if self.roads.junction_near(p, 25.0):
-                return True
-            return abs(turn_deg) >= 60 and not self.roads.near_road(p, 12.0)
-        node = self.router.nearest_node(p, max_dist=8.0)
+        """Worth announcing in the cave: a junction, or a clear turn (60°+) in an open room."""
+        node = self.router.nearest_node(np.asarray(p, float), max_dist=8.0)
         if node is None:
             return True
         w = self.ways_out(node)
         return w >= 3 or (w == 0 and abs(turn_deg) >= 60)
 
     # -------------------------------------------------------------------------------- manoeuvres
-    def next_maneuver(self, route, remaining=None, dest_label="destination", ferry=None):
-        """{"kind", "text", "dist"} for the route ahead (dist = studs to the manoeuvre), or None. ferry: (i0, i1)
-        route indices of a ferry crossing ahead."""
-        if route is None or len(route) < 3:
+    def next_maneuver(self, route, remaining=None, dest_label="destination", ferry=None, info=None, at=0):
+        """{"kind", "text", "dist", "then"} for the next manoeuvre on the route from its point `at` on (dist = studs
+        to it; then = the one after it, {"kind", "text"}, when that follows within THEN_WITHIN studs), or None.
+        The manoeuvres are worked out once per route (plan), so they stay put while you drive it. info: the
+        planner's description of the route (Planner.info); without it the route is all in the cave, except for a
+        ferry crossing at route indices ferry = (i0, i1)."""
+        if route is None or len(route) - at < 2:
             return None
         p = np.asarray(route, float)
+        plan, s = self.plan(p, info, ferry)
+        at = int(min(max(at, 0), len(p) - 1))
+        here = float(s[at])
+        total = float(remaining) if remaining is not None else float(s[-1] - here)
+        arrive = {"kind": "arrive", "text": f"Arrive at {dest_label}", "dist": total, "then": None}
+        fe = (info or {}).get("ferry", ferry)
+        if fe is not None and fe[0] <= at < fe[1]:                    # on board
+            return {"kind": "ferry", "text": "Ride the ferry across", "dist": float(s[min(fe[1], len(s) - 1)] - here),
+                    "then": None}
+        ahead = [m for m in plan if m[0] - here >= MIN_AHEAD]
+        if not ahead:
+            return arrive
+        d, kind, text = ahead[0]
+        nxt = ahead[1] if len(ahead) > 1 else (here + total, "arrive", f"Arrive at {dest_label}")
+        then = {"kind": nxt[1], "text": nxt[2]} if nxt[0] - d <= THEN_WITHIN else None
+        return {"kind": kind, "text": text, "dist": float(d - here), "then": then}
+
+    def plan(self, p, info=None, ferry=None):
+        """The route's manoeuvres, [(studs from its start, kind, text)] in order, and its cumulative lengths.
+        Cached for the last route."""
+        key = (len(p), p[0].tobytes(), p[-1].tobytes(), id(info))
+        if self._plan is not None and self._plan[0] == key:
+            return self._plan[1], self._plan[2]
         seg = np.linalg.norm(np.diff(p[:, [0, 2]], axis=0), axis=1)
         s = np.concatenate([[0.0], np.cumsum(seg)])
-        total = float(remaining) if remaining is not None else float(s[-1])
-        arrive = {"kind": "arrive", "text": f"Arrive at {dest_label}", "dist": total}
-        if s[-1] < 1.0:
-            return arrive
-        if ferry is not None:
-            i0, i1 = ferry
-            if i0 <= 0:
-                return {"kind": "ferry", "text": "Ride the ferry across", "dist": float(s[min(i1, len(s) - 1)])}
-            fer = {"kind": "ferry", "text": "Take the ferry", "dist": float(s[min(i0, len(s) - 1)])}
-            m = self.next_maneuver(p[:i0 + 1], None, "the ferry dock")
-            return fer if m is None or m["kind"] == "arrive" else m
+        n = len(p)
+        if info is None:
+            info = {"tags": np.zeros(n, np.uint8), "events": [], "ferry": ferry, "world": (0, 0)}
+            if ferry is not None:
+                info["world"] = (max(ferry[0] - 1, 0), min(ferry[1] + 1, n))
+        cands = []                                       # (dist, priority, kind, text): 0 = must do, 1 = road, 2 = turn
+        w0, w1 = max(0, info["world"][0]), min(n, info["world"][1])
+        if w0 > 0:                                       # the cave before / after the part outside
+            cands += [(d, 2, k, t) for d, k, t in self._cave_turns(p[:w0 + 1], s[:w0 + 1])]
+        if w1 < n and w1 - 1 >= 0:
+            cands += [(d + s[w1 - 1], 2, k, t) for d, k, t in self._cave_turns(p[w1 - 1:], s[w1 - 1:] - s[w1 - 1])]
+        fe = info.get("ferry")
+        if fe is not None:
+            cands.append((float(s[min(max(fe[0], 0), n - 1)]), 0, "ferry", "Drive onto the ferry"))
+        for e in info.get("events", []):
+            i = min(max(e["i"], 0), n - 1)
+            cands.append((float(s[i]), 0, EVENT_KIND.get(e["kind"], "pin"), e["text"]))
+        if w1 - w0 >= 3:
+            tags = np.asarray(info["tags"])[:n]
+            skip = np.zeros(n, bool)
+            if fe is not None:
+                skip[max(fe[0], 0):min(fe[1] + 1, n)] = True
+            # the first stretch: from where you are onto the route proper, not worth a word
+            skip[w0:int(np.searchsorted(s, s[w0] + START_QUIET))] = True
+            cands += self._world_turns(p, s, tags, w0, w1, skip)
+        cands = [c for c in cands if c[0] < s[-1] - 25 or c[1] == 0]         # turns at the very end: just arrive
+        cands.sort(key=lambda c: (c[0], c[1]))
+        # one manoeuvre per spot: what has to be done there (or the road change) says it all
+        out = []
+        for c in cands:
+            if out and c[0] - out[-1][0] < 15:
+                if c[1] < out[-1][1]:
+                    out[-1] = c
+                continue
+            out.append(c)
+        plan = [(d, k, t) for d, _, k, t in out]
+        self._plan = (key, plan, s)
+        return plan, s
+
+    # -------------------------------------------------------------------------------- in the cave
+    def _cave_turns(self, p, s):
+        """[(dist, kind, text)] of the turns worth announcing along a stretch of route in the cave."""
+        out = []
+        if len(p) < 3:
+            return out
         h = _headings(p[:, [0, 2]])
         n = len(h)
-        i = 0
+        i = 1
         while i < n:
             if s[i] < MIN_AHEAD:
                 i += 1
@@ -138,13 +210,115 @@ class Directions:
                 turn = math.degrees(_wrap(b - a))
                 kind, text = classify(turn)
                 if kind != "straight" and self.is_choice(p[k], turn):
-                    if s[k] > total - 8:
-                        return arrive
-                    return {"kind": kind, "text": text, "dist": float(s[k])}
+                    out.append((float(s[k]), kind, text))
                 i = j                                   # past this bend
                 continue
             i += 1
-        return arrive
+        return out
+
+    # -------------------------------------------------------------------------------- outside
+    def _junction_near(self, xz):
+        nav = self.nav
+        return nav is not None and nav.jtree is not None and bool(nav.jtree.query_ball_point(xz, W_JUNCTION_R))
+
+    def _world_turns(self, p, s, tags, w0, w1, skip):
+        """[(dist, priority, kind, text)] for the part outside the cave (route indices w0..w1): turns at junctions,
+        leaving / joining the road, clear turns across open ground."""
+        from .worldnav import LIFT, ROAD
+        out = []
+        h = _headings(p[:, [0, 2]])                      # h[i]: heading from point i to i + 1
+        n = len(p)
+
+        def heading_at(dist):
+            return h[min(max(int(np.searchsorted(s, dist)) - 1, 0), len(h) - 1)]
+
+        def turn_at(i):
+            return math.degrees(_wrap(heading_at(s[i] + W_WINDOW) - heading_at(s[i] - W_WINDOW)))
+
+        # road / open ground, with stretches shorter than W_MIN_RUN merged into what's around them
+        road = (tags & (ROAD | LIFT)) > 0                # the lift bridge's deck is road too
+        runs = []                                        # [start, end) index runs of equal road-ness
+        i = w0
+        while i < w1:
+            j = i
+            while j < w1 and road[j] == road[i]:
+                j += 1
+            runs.append([i, j, bool(road[i])])
+            i = j
+        changed = True
+        while changed and len(runs) > 1:
+            changed = False
+            for k, (a, b, r) in enumerate(runs):
+                if s[min(b, n - 1)] - s[a] < (W_MIN_ROAD if r else W_MIN_OPEN):
+                    if k > 0:
+                        runs[k - 1][1] = b
+                    else:
+                        runs[k + 1][0] = a
+                    del runs[k]
+                    changed = True
+                    break
+            m = []
+            for r in runs:                               # join neighbours that now match
+                if m and m[-1][2] == r[2]:
+                    m[-1][1] = r[1]
+                else:
+                    m.append(r)
+            runs = m
+        on_road = np.zeros(n, bool)
+        for a, b, r in runs:
+            on_road[a:b] = r
+        # leaving / joining the road
+        for (a, b, r), (a2, b2, r2) in zip(runs[:-1], runs[1:]):
+            i = a2
+            if skip[max(i - 1, 0):i + 1].any():
+                continue
+            t = turn_at(i)
+            side = "right" if t > 0 else "left"
+            if r and not r2:
+                kind, text = (side, f"Turn {side} off the road") if abs(t) >= W_ROAD_TURN else \
+                    ("straight", "Leave the road, straight on")
+            else:
+                kind, text = (side, f"Turn {side} onto the road") if abs(t) >= W_ROAD_TURN else \
+                    ("straight", "Join the road ahead")
+            out.append((float(s[i]), 1, kind, text))
+        # turns: at junctions on the road; across open ground, the net turn of each bunch of bends
+        apex = []                                        # (index, on road)
+        i = max(w0, 1)
+        while i < w1 - 1:
+            if skip[i]:
+                i += 1
+                continue
+            t = turn_at(i)
+            if abs(t) >= (W_ROAD_TURN if on_road[i] else 25.0):
+                j_hi = min(int(np.searchsorted(s, s[i] + W_WINDOW)), w1 - 1)
+                ks = np.arange(i, max(j_hi, i + 1))
+                k = int(ks[np.argmax([abs(turn_at(q)) for q in ks])])
+                apex.append(k)
+                i = max(k + 1, int(np.searchsorted(s, s[k] + W_WINDOW)))
+                continue
+            i += 1
+        g = 0
+        while g < len(apex):
+            k0 = apex[g]
+            if on_road[k0]:
+                t = turn_at(k0)
+                if self._junction_near(p[k0, [0, 2]]):
+                    kind, text = classify(t)
+                    if kind != "straight":
+                        out.append((float(s[k0]), 2, kind, text))
+                g += 1
+                continue
+            h_ = g
+            while h_ + 1 < len(apex) and not on_road[apex[h_ + 1]] and s[apex[h_ + 1]] - s[apex[h_]] < W_CLUSTER:
+                h_ += 1
+            k1 = apex[h_]
+            t = math.degrees(_wrap(heading_at(s[k1] + W_WINDOW) - heading_at(s[k0] - W_WINDOW)))
+            if abs(t) >= W_OPEN_TURN:
+                kind, text = classify(min(abs(t), 160.0) * (1 if t > 0 else -1))     # a hairpin, not a U-turn
+                if kind != "straight":
+                    out.append((float(s[k0]), 2, kind, text))
+            g = h_ + 1
+        return out
 
 
 def fmt_dist(studs):

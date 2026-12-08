@@ -1,0 +1,72 @@
+{
+ "_about": "Ways across Lumberland that the ground scan can't see on its own (lt2nav/worldnav.py). Boulder ids 1-3 are the scan's gate ids (tools/export_ground.luau GATES); boxes are x0, x1, y0, y1, z0, z1.",
+ "dynamite": {
+  "price": 220,
+  "shop": "Bob's Shack"
+ },
+ "toll": {
+  "price": 100,
+  "minutes": 3,
+  "booths": [
+   {
+    "npc": "Seranok",
+    "pos": [145, 5, -608]
+   },
+   {
+    "npc": "Merely",
+    "pos": [78, 5, -1158]
+   }
+  ]
+ },
+ "gates": [
+  {
+   "id": 1,
+   "name": "the Swamp Rock boulder",
+   "text": "Blow up the boulder (dynamite)"
+  },
+  {
+   "id": 2,
+   "name": "the Lost Cave boulder",
+   "text": "Blow up the boulder (dynamite)"
+  },
+  {
+   "id": 3,
+   "name": "the boulder by the Rock Bridge Cave",
+   "text": "Blow up the boulder (dynamite)"
+  },
+  {
+   "id": 4,
+   "name": "the rocks at the Taiga entrance",
+   "text": "Blow up the rock pile (dynamite)",
+   "box": [740, 900, 48, 112, 1050, 1100],
+   "note": "Region_Snow.PartSpawner rolls boulders down from HighPoint into PileupRegion1/2 (x 814-892, z 1094-1179); they block the narrow way in just north of there, which this box covers"
+  }
+ ],
+ "links": [
+  {
+   "id": 5,
+   "kind": "drop",
+   "from": [-1822, 448, 686],
+   "to": [-1822, 398, 686],
+   "two_way": false,
+   "text": "Drive off the edge onto the ledge",
+   "note": "the Volcano's Safari-facing side down to the Rock Bridge's ledge (where the dynamite goes)"
+  },
+  {
+   "id": 6,
+   "kind": "rockbridge",
+   "from": [-1312, 292, 740],
+   "to": [-1312, 292, 530],
+   "two_way": true,
+   "text": "Cross the Rock Bridge (dynamite it down first)",
+   "note": "Region_Mountainside.SlabRegen.Slab (PushMe) rests on the ledge below the Volcano's Safari-facing side (reach it by going off the edge there). Dynamite behind it slides it down the Mountainside road into the valley, where it lies north-south at about (-1312, 282, 634), top 292: a bridge from the Mountainside (south, by the Rock Bridge Cave) to the ground leading to the Swamp Cavern (north). Checked in a Studio play test. It breaks up and resets after 22.5 minutes."
+  }
+ ],
+ "road_boxes": [
+  {
+   "name": "the toll bridge",
+   "box": [86, 142, -5, 15, -1150, -616],
+   "note": "Workspace.Bridge (its spans aren't Road parts); the lift deck in the middle is tagged by the scan"
+  }
+ ]
+}

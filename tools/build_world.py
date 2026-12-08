@@ -1,4 +1,6 @@
-"""Merge a Studio export (tools/export_world.luau) into data/world_parts.json and data/world_meta.json.
+"""Merge a Studio export (tools/export_world.luau) into data/world_parts.json and data/world_meta.json (and the
+top-surface height grid data/world_ground.npz, which tools/georef_wikimap.py uses; routing uses the ground scan:
+tools/export_ground.luau, tools/build_ground.py).
 
   python tools/build_world.py <folder with parts_*.json and meta.json>
 """
@@ -30,10 +32,6 @@ meta.pop("spawns", None)
 (ROOT / "data" / "world_meta.json").write_text(json.dumps(meta, indent=1))
 sys.path.insert(0, str(ROOT))
 from lt2nav import worldmap  # noqa: E402
-from lt2nav.worldroute import RoadGraph  # noqa: E402
 h, water = worldmap.build_ground(parts)
 np.savez_compressed(ROOT / "data" / "world_ground.npz", h=h, water=np.packbits(water, axis=None), shape=np.array(water.shape))
-g = RoadGraph.build(parts, meta, worldmap.Ground(ROOT / "data" / "world_ground.npz"))
-g.save(ROOT / "data" / "world_roads.npz")
-print(f"roads: {len(g.P)} points, {len(g.edges[0])} edges")
 print(f"{len(parts)} parts; stores {sorted(meta['stores'])}; regions {len(meta['regions'])}")

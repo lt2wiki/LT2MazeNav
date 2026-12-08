@@ -122,12 +122,10 @@ class Worker(threading.Thread):
                 return False
             self.waypoint_request = ("set", tuple(float(v) for v in r.xyz[node]), node)
             return True
-        from .worldmap import NO_GROUND
-        g = self.engine.ground
-        v, u = g.cell(x, z)
-        if g.water[v, u] or g.h[v, u] == NO_GROUND:
+        q = self.engine.nav.drivable_at(x, z, radius=max(radius, 8.0))
+        if q is None:
             return False
-        self.waypoint_request = ("set", (float(x), float(g.h[v, u]) + 3.0, float(z)), None)
+        self.waypoint_request = ("set", (float(x), float(q[1]) + 3.0, float(z)), None)
         return True
 
     def clear_waypoint(self):
@@ -174,12 +172,11 @@ class Worker(threading.Thread):
             from .engine import NavEngine
             from .minimap import base_map
             from .directions import Directions
-            from .worldmap import image_bytes, Ground
+            from .worldmap import image_bytes
             self.engine = NavEngine(dest=self.dest, door_override=self.door, zoom=self.zoom)
-            self.engine.ground = Ground()
             self.images["map"] = png_bytes(base_map(self.engine.router))
             self.images["world"] = image_bytes()
-            self.directions = Directions(self.engine.router, self.engine.roads)
+            self.directions = Directions(self.engine.router, self.engine.nav)
             self.engine.router.node_at_map_point(0.0, 0.0)          # build the lookup now, not on the first click
             self.message = ""
         except Exception as e:  # noqa: BLE001
@@ -342,14 +339,17 @@ class Worker(threading.Thread):
         self.rate = 0.8 * getattr(self, "rate", 0.0) + 0.2 / max(1e-3, t_cap - getattr(self, "_last_t", t_cap - 1))
         self._last_t = t_cap
         e = self.engine
-        st["route_full"] = None
+        st["route_full"] = st["route_tags"] = st["route_events"] = None
         st["maneuver"] = None
         if st.get("route") is not None and e.anchor.full is not None:
             ahead = e.anchor.full[e.anchor.idx:]
             st["route_full"] = ahead
             try:
-                st["maneuver"] = self.directions.next_maneuver(ahead, st.get("remaining"), st["dest_label"],
-                                                               ferry=e.ferry_ahead())
+                info = e.route_info_ahead()
+                st["route_tags"] = None if info is None else info["tags"]
+                st["route_events"] = None if info is None else info["events"]
+                st["maneuver"] = self.directions.next_maneuver(e.anchor.full, st.get("remaining"), st["dest_label"],
+                                                               info=e.anchor.info, at=e.anchor.idx)
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
         with self.lock:
