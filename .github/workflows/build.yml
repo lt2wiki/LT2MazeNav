@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest          # Apple silicon
+          - os: macos-15              # Apple silicon (macos-latest often had no runner free)
             target: macOS-arm64
           - os: windows-2022
             target: Windows-x64
