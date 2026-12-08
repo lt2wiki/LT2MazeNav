@@ -16,7 +16,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ..imgops import resize_area
 
 NAME = "Linux"
 _home = Path.home()
@@ -112,7 +111,8 @@ def frontmost(win=None):
 
 
 class Grabber:
-    MAX_W = 1600
+    """Frames of the Roblox window at full size: a width cap shrank the debug-stats text in big windows until
+    it misread (as on macOS, where frames are only brought from Retina to point size)."""
 
     def __init__(self):
         self._sct = None
@@ -137,9 +137,6 @@ class Grabber:
                 img = np.asarray(self._sct.grab({"left": int(x), "top": int(y), "width": int(w), "height": int(h)}))[:, :, :3]
             except Exception:  # noqa: BLE001
                 return None
-        if img.shape[1] > self.MAX_W:
-            s = self.MAX_W / img.shape[1]
-            img = resize_area(np.ascontiguousarray(img), self.MAX_W, int(round(img.shape[0] * s)))
         return np.ascontiguousarray(img)
 
 

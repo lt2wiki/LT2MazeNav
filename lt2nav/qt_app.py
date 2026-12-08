@@ -160,13 +160,13 @@ class Overlay(QWidget):
             f.setBold(b)
             fonts.append((f, QFontMetricsF(f)))
         sizes = [(fm.horizontalAdvance(t), fm.height()) for (t, *_), (_, fm) in zip(lines, fonts)]
-        w = max(s[0] for s in sizes) + 28
-        h = sum(s[1] for s in sizes) + 16
+        w = max(s[0] for s in sizes) + 34
+        h = sum(s[1] for s in sizes) + 20
         x0, y0 = (W - w) / 2, 70
-        p.setPen(Qt.NoPen)
-        p.setBrush(qcolor((0.05, 0.07, 0.1, 0.72)))
+        p.setPen(QPen(qcolor((1, 1, 1, 0.18)), 1.0))
+        p.setBrush(qcolor((0.04, 0.06, 0.08, 0.86)))
         p.drawRoundedRect(QRectF(x0, y0, w, h), 10, 10)
-        y = y0 + 8
+        y = y0 + 10
         for (t, s, b, c), (f, fm), (tw, th) in zip(lines, fonts, sizes):
             p.setFont(f)
             p.setPen(qcolor(c))
