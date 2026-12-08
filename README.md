@@ -3,7 +3,9 @@
 AR navigation arrows over the Roblox **Lumber Tycoon 2** window (macOS, Windows, Linux/X11), with a sat-nav
 style HUD for **all of Lumberland**: pick a store, landmark or region (the places on the
 [wiki's interactive map](https://lumber-tycoon-2.fandom.com/wiki/Map:Lumberland)), or click any spot on the map, and
-it routes you along the roads (and the ferry) with turn-by-turn directions. Inside the Tropics cave maze it switches
+it routes you over the ground itself: along the roads where there are roads, across open ground where there aren't,
+over the toll bridge, through dynamite-blocked ways (the Taiga entrance, the Rock Bridge into the Swamp) and on the
+ferry, with turn-by-turn directions. Inside the Tropics cave maze it switches
 to the maze map and routes through whichever maze door is open today, to the **Cavecrawler Cavern**, the **Fine Arts
 Shop** or back out. An optional **autopilot** drives the car along the route (so far tested in the maze only).
 No game memory is read: everything comes from the picture on screen.
@@ -42,8 +44,10 @@ the OS-specific capture / keyboard code is in `lt2nav/backends/` (`mac.py`, `win
 - The menu (menu bar item **LT2 Nav** on macOS, tray icon elsewhere) switches the destination (the maze places, then
   the wiki's places by category: Shops, Regions, Caves, Landforms, Structures, Oddities, People), opens the map, turns
   the autopilot on/off, sets display options, pauses, or quits.
-- **HUD** (`lt2nav/hud.py`, drawn by both front ends): turn-by-turn box ("Turn left · 60 studs", "Take the ferry",
-  `lt2nav/directions.py`, announced only where there's a choice of way), minimap with zoom buttons (heading-up, or
+- **HUD** (`lt2nav/hud.py`, drawn by both front ends): turn-by-turn box ("Turn left · 60 studs · then keep right",
+  `lt2nav/directions.py`: turns at road junctions, leaving / joining a road, clear turns across open ground, and what
+  the way needs: "Pay Seranok $100 for the bridge", "Blow up the rock pile (dynamite)", "Cross the Rock Bridge",
+  "Drive onto the ferry"; worked out once per route so they hold while you drive), minimap with zoom buttons (heading-up, or
   the whole map north-up), and a big map (click the minimap; scroll or pinch to zoom, drag to move, smaller places named as you zoom in)
   where clicking a spot sets a waypoint and clicking a dot picks a destination; click the maze outline for the maze
   map, "◂ Lumberland" to go back. Outside the cave the map is the wiki's map of Lumberland; inside it, the maze. The HUD
@@ -109,8 +113,14 @@ drove the live game from the maze entrance to the Fine Arts Shop. Keep a hand ne
    (`data/world_parts.json`, `lt2nav/render3d.py`), and the one thing it can't see, the scroll zoom, is a setting
    (Display > Camera distance). No image analysis. Dragging the camera round yourself puts the arrows off until
    Roblox swings it back behind the car (within a couple of seconds of driving).
-3. **Routing** (`lt2nav/worldroute.py`, `lt2nav/router.py`): outside the cave, a graph of the map's road parts, the
-   bridge and the ferry crossing (start and destination join the nearest road); inside it, shortest drivable routes
+3. **Routing** (`lt2nav/worldnav.py`, `lt2nav/worldroute.py`, `lt2nav/router.py`): outside the cave, a graph of
+   every drivable floor of the map on an 8-stud grid (from a ray-cast scan in Studio: caves, tunnels and the ground
+   under bridges too), linked where a car can drive between them (gentle enough slope, headroom, dry; small drops one
+   way), with roads cheaper than open ground and cliff edges dearer, then straightened wherever driving straight is
+   possible. Added by hand (`data/world_access.json`): the toll bridge, the dynamite boulders, the rocks that pile up
+   at the Taiga entrance, the Rock Bridge (where it lands when dynamited, worked out in a Studio play test), the drop
+   off the Volcano to it; and the ferry's own numbered route. Places you can't drive to are routed to the nearest
+   spot you can ("the rest is on foot"). Inside the cave, shortest drivable routes
    for each of the 8 door slots, precomputed from the place's parts (`lt2nav/voxel.py`, `navgraph.py`). A route
    into or out of the maze joins the two at the maze entrance. Door schedule: `lt2nav/world.py`.
 4. **Stabilisation** (`lt2nav/stabilize.py`): the route is one fixed world-space line that is only re-planned when
@@ -125,7 +135,8 @@ Door slot 5 has no cavern route in the map data (Blockade5 is missing); Fine Art
 
 | Step | Command |
 |---|---|
-| Export the place's parts, stores and regions (in Studio, via the Studio MCP) | `tools/export_world.luau`, then `tools/build_world.py <export folder>` → `data/world_*.json`, ground and road graph |
+| Export the place's parts, stores and regions (in Studio, via the Studio MCP) | `tools/export_world.luau`, then `tools/build_world.py <export folder>` → `data/world_*.json`, top-surface heights |
+| Scan the drivable ground (in Studio; read-only, ray casts only) | `tools/export_ground.luau`, then `tools/build_ground.py <export folder>` → `data/world_layers.npz`, `data/world_gates.json` (the app builds its routing graph from these and `data/world_access.json` on first use, a few seconds) |
 | World map picture + places | `tools/georef_wikimap.py <MapLumberland2025.png>` (the wiki's map, lined up with the exported water) and `tools/wiki_markers.json` (the interactive map's markers) → `data/worldmap.jpg`, `data/world_places.json` |
 | Debug-stats font | `tools/make_statsfont.py` |
 | Live recordings | `tools/live_status.py`, `tools/render_jitter.py` |

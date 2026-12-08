@@ -2,8 +2,9 @@
 arrows.
 
 Position: Roblox's own debug stats panel (lt2nav/statspanel.py) gives the character's world position, exactly. The
-route (maze graph inside the cave, the road graph and the ferry outside: lt2nav/worldroute.py), the minimap and the
-turn-by-turn directions need nothing else, so they never go wrong while the panel is up.
+route (maze graph inside the cave, the ground router outside: lt2nav/worldnav.py, both joined in
+lt2nav/worldroute.py), the minimap and the turn-by-turn directions need nothing else, so they never go wrong while
+the panel is up.
 
 Camera: the AR arrows also need where the camera looks. Lumber Tycoon 2 uses Roblox's standard vehicle camera, which
 sits behind the car at a fixed pitch and follows its heading, so lt2nav/vehcam.py works it out from the car's motion
@@ -44,10 +45,11 @@ def _wrap(a):
 class NavEngine:
     def __init__(self, dest="fineart", door_override=None, camera=True, zoom="normal"):
         from .router import Router
-        from .worldroute import RoadGraph, Planner
+        from .worldnav import WorldNav
+        from .worldroute import Planner
         self.router = Router()
-        self.roads = RoadGraph()
-        self.planner = Planner(self.router, self.roads, DESTINATIONS, ENTRANCE)
+        self.nav = WorldNav()
+        self.planner = Planner(self.router, self.nav, DESTINATIONS, ENTRANCE)
         self.dest = dest
         self.door_override = door_override
         self.anchor = RouteAnchor(self.planner, off_route=14.0)
@@ -64,7 +66,6 @@ class NavEngine:
         self.still = False
         self.arrived = False
         self.draw = None             # camera pose snapshot the arrows are drawn with
-        self._replans = 0
 
     @staticmethod
     def _make_model():
@@ -120,13 +121,25 @@ class NavEngine:
         seg = np.linalg.norm(np.diff(a.full, axis=0), axis=1)
         return float(seg[a.idx:].sum())
 
+    def route_info_ahead(self):
+        """The planner's description of the route ahead (anchor.full[anchor.idx:]): its indices moved to that, the
+        ferry crossing only while not yet off it, events only those still ahead (or just passed: under 2 points)."""
+        info = getattr(self.anchor, "info", None)
+        if info is None:
+            return None
+        k = self.anchor.idx
+        out = {"tags": info["tags"][k:], "walk": info.get("walk", 0.0),
+               "events": [dict(e, i=e["i"] - k) for e in info["events"] if e["i"] - k >= -2],
+               "world": (info["world"][0] - k, info["world"][1] - k), "ferry": None}
+        fa = info["ferry"]
+        if fa is not None and fa[1] - k > 0:
+            out["ferry"] = (max(fa[0] - k, 0), fa[1] - k)
+        return out
+
     def ferry_ahead(self):
         """(i0, i1) indices of the ferry crossing in the route ahead (anchor.full[anchor.idx:]), if any."""
-        fa = getattr(self.anchor, "ferry_at", None)
-        if fa is None:
-            return None
-        i0, i1 = fa[0] - self.anchor.idx, fa[1] - self.anchor.idx
-        return None if i1 <= 0 else (max(i0, 0), i1)
+        info = self.route_info_ahead()
+        return None if info is None else info["ferry"]
 
     # ------------------------------------------------------------------ motion from the positions
     def _raycast_ground_y(self, fix):
@@ -219,9 +232,6 @@ class NavEngine:
 
         # route from the exact position
         route = self.anchor.update(fix, self.door, self.dest)
-        if self.anchor.replans != self._replans:              # a new route: where its ferry crossing is
-            self._replans = self.anchor.replans
-            self.anchor.ferry_at = self.planner.ferry_at
         if route is None:
             st["status"] = self._no_route_status(st["dest_label"])
             return st

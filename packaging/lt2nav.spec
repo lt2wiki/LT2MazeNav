@@ -13,8 +13,9 @@ datas = [
     (str(ROOT / "data" / "maze_parts.json"), "data"),
     (str(ROOT / "data" / "world_parts.json"), "data"),     # 3D model of Lumberland (camera tracking)
     (str(ROOT / "data" / "world_meta.json"), "data"),
-    (str(ROOT / "data" / "world_ground.npz"), "data"),     # ground heights / water (road routing)
-    (str(ROOT / "data" / "world_roads.npz"), "data"),      # road graph
+    (str(ROOT / "data" / "world_layers.npz"), "data"),     # every drivable floor (routing outside the maze)
+    (str(ROOT / "data" / "world_gates.json"), "data"),     # dynamite boulders, the ferry's route
+    (str(ROOT / "data" / "world_access.json"), "data"),    # toll bridge, gates, ledges, the Rock Bridge
     (str(ROOT / "data" / "world_places.json"), "data"),    # destinations (wiki interactive map markers)
     (str(ROOT / "data" / "worldmap.jpg"), "data"),         # HUD map (Lumber Tycoon 2 Wiki, CC BY-SA)
     (str(ROOT / "lt2nav" / "statsfont.npz"), "lt2nav"),       # glyphs for reading Roblox's debug stats panel

@@ -42,6 +42,34 @@ ROUTE_EDGE = (0.02, 0.18, 0.40, 0.9)
 WAYPOINT_COL = (0.86, 0.30, 0.92, 1.0)
 DEST_COL = (0.20, 0.80, 0.70, 1.0)
 ENTRANCE_COL = (0.45, 0.85, 0.45, 1.0)
+FERRY_COL = (0.95, 0.97, 1.0, 1.0)
+EVENT_COL = (1.0, 0.80, 0.20, 1.0)
+EVENT_ICON = {"toll": "toll", "gate": "dynamite", "rockbridge": "dynamite", "drop": "drop", "walk": "walk"}
+
+
+def _runs(mask):
+    """[(start, end, value)] runs of equal values in a bool array (end inclusive)."""
+    out, i, n = [], 0, len(mask)
+    while i < n:
+        j = i
+        while j + 1 < n and mask[j + 1] == mask[i]:
+            j += 1
+        out.append((i, j, bool(mask[i])))
+        i = j + 1
+    return out
+
+
+def _dashes(pts, on, off):
+    """A screen polyline cut into dashes (on px drawn, off px gap)."""
+    pts = np.asarray(pts, float)
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    s = np.concatenate([[0], np.cumsum(seg)])
+    out, t = [], 0.0
+    while t < s[-1]:
+        u = np.linspace(t, min(t + on, s[-1]), 4)
+        out.append(np.stack([np.interp(u, s, pts[:, 0]), np.interp(u, s, pts[:, 1])], 1))
+        t += on + off
+    return out
 BUTTON = (0.16, 0.17, 0.20, 0.92)
 WARN = (1.0, 0.58, 0.42, 1)
 
@@ -139,6 +167,26 @@ def turn_icon(kind, cx, cy, s, col):
                     col, None, 0))
         out.append(("line", np.array([[-0.4, 0.36], [-0.2, 0.32], [0.0, 0.36], [0.2, 0.32], [0.4, 0.36]]) * s + [cx, cy],
                     col, w * 0.7))
+    elif kind == "toll":                                        # a coin with a $
+        out.append(("circle", cx, cy, s * 0.3, None, col, w * 0.8))
+        out.append(("text", "$", cx, cy - s * 0.22, s * 0.42, True, col, "c"))
+    elif kind == "dynamite":                                    # a stick with a lit fuse
+        out.append(("poly", np.array([[-0.1, -0.12], [0.1, -0.12], [0.1, 0.34], [-0.1, 0.34]]) * s + [cx, cy],
+                    col, None, 0))
+        out.append(("line", np.array([[0.0, -0.12], [0.04, -0.24], [0.14, -0.3]]) * s + [cx, cy], col, w * 0.6))
+        for a in range(0, 360, 60):
+            r = math.radians(a)
+            out.append(("line", np.array([[0.18 + 0.06 * math.cos(r), -0.34 + 0.06 * math.sin(r)],
+                                          [0.18 + 0.13 * math.cos(r), -0.34 + 0.13 * math.sin(r)]]) * s + [cx, cy],
+                        col, w * 0.4))
+    elif kind == "drop":                                        # off a ledge, down
+        out.append(("line", np.array([[-0.38, -0.1], [-0.05, -0.1], [-0.05, 0.38]]) * s + [cx, cy], col, w * 0.7))
+        arrow([(0.05, -0.32), (0.25, -0.3), (0.3, -0.05), (0.3, 0.28)])
+    elif kind == "walk":                                        # a person
+        out.append(("circle", cx, cy - s * 0.28, s * 0.09, col, None, 0))
+        out.append(("line", np.array([[0, -0.17], [0, 0.1]]) * s + [cx, cy], col, w * 0.8))
+        out.append(("line", np.array([[-0.14, 0.38], [0, 0.1], [0.14, 0.38]]) * s + [cx, cy], col, w * 0.8))
+        out.append(("line", np.array([[-0.16, 0.02], [0, -0.1], [0.16, 0.02]]) * s + [cx, cy], col, w * 0.7))
     else:                                                       # arrive: a map pin
         out.append(("circle", cx, cy - s * 0.12, s * 0.22, col, None, 0))
         out.append(("poly", np.array([[cx - s * 0.19, cy - s * 0.02], [cx + s * 0.19, cy - s * 0.02], [cx, cy + s * 0.4]]),
@@ -230,7 +278,7 @@ class Hud:
         if s["show_minimap"] and have_map:
             items.append(("map", PW * 0.64))
         man = st.get("maneuver") if st else None
-        if s["show_directions"] and man is not None and st.get("showing") and not st.get("status"):
+        if s["show_directions"] and man is not None and st.get("route") is not None and not st.get("arrived"):
             items.append(("gps", 62 * k))
         # the directions box sits on the screen side of the map: above it in the bottom corners, below in the top
         for key, hh in items:
@@ -308,15 +356,44 @@ class Hud:
         cmds.append(("rect", x + w - box, y, box, h, 12 * k, ROUTE, None, 0))
         cmds.append(("rect", x + w - box, y, 14 * k, h, 0, ROUTE, None, 0))        # square off the left edge
         cmds += turn_icon(man["kind"], x + w - box / 2, y + h / 2, h * 0.78, (1, 1, 1, 1))
-        cmds.append(("text", man["text"], x + 16 * k, y + 9 * k, 19 * k, True, WHITE, "l"))
-        cmds.append(("text", fmt_dist(man["dist"]), x + 16 * k, y + 35 * k, 15 * k, False, DIM, "l"))
+        room = w - box - 24 * k                          # text width available: long instructions get smaller
+        size = max(12 * k, min(19 * k, room / (0.56 * max(len(man["text"]), 1))))
+        cmds.append(("text", man["text"], x + 16 * k, y + 9 * k + (19 * k - size) * 0.6, size, True, WHITE, "l"))
+        sub = fmt_dist(man["dist"])
+        then = man.get("then")
+        if then:
+            sub += "  ·  then " + then["text"][:1].lower() + then["text"][1:]
+        size2 = max(11 * k, min(15 * k, room / (0.5 * max(len(sub), 1))))
+        cmds.append(("text", sub, x + 16 * k, y + 35 * k, size2, False, DIM, "l"))
 
     def _route_and_markers(self, cmds, view, st, car, k, heading_up, clamp, all_places=True):
         route = st.get("route_full") if st else None
         if route is not None and len(route) > 1:
             pts = view.to_screen(np.asarray(route)[:, [0, 2]])
-            cmds.append(("line", pts, ROUTE_EDGE, 7 * k))
-            cmds.append(("line", pts, ROUTE, 4.5 * k))
+            tags = st.get("route_tags")
+            ferry = np.zeros(len(pts), bool)
+            if tags is not None and len(tags) >= len(pts):
+                from .worldnav import FERRY
+                ferry = (np.asarray(tags[:len(pts)]) & FERRY) > 0
+            # the ferry crossing: white dashes over the water; the rest the route's blue
+            for a, b, on in _runs(ferry):
+                q = pts[max(a - 1, 0):b + 1] if on else pts[a:b + 1]
+                if len(q) < 2:
+                    continue
+                if on:
+                    cmds.append(("line", q, ROUTE_EDGE, 6 * k))
+                    for d in _dashes(q, 9 * k, 7 * k):
+                        cmds.append(("line", d, FERRY_COL, 3.5 * k))
+                else:
+                    cmds.append(("line", q, ROUTE_EDGE, 7 * k))
+                    cmds.append(("line", q, ROUTE, 4.5 * k))
+            # what the route needs done on the way (the toll, dynamite, ledges): marked where it is
+            for e in st.get("route_events") or []:
+                i = int(e["i"])
+                if 0 <= i < len(pts):
+                    c = pts[i]
+                    cmds.append(("circle", c[0], c[1], 7 * k, EVENT_COL, (0, 0, 0, 0.8), 1.2 * k))
+                    cmds += turn_icon(EVENT_ICON.get(e["kind"], "pin"), c[0], c[1], 11 * k, (0.1, 0.1, 0.1, 1))
         x, y, w, h = view.rect
 
         def place(xz):

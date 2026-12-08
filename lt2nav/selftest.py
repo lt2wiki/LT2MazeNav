@@ -9,6 +9,15 @@ import sys
 import time
 
 
+def _ahead(info, k):
+    """Planner.info for the route from its index k on (as NavEngine.route_info_ahead gives it)."""
+    out = {"tags": info["tags"][k:], "events": [dict(e, i=e["i"] - k) for e in info["events"] if e["i"] >= k],
+           "world": (info["world"][0] - k, info["world"][1] - k), "ferry": None}
+    if info["ferry"] is not None and info["ferry"][1] > k:
+        out["ferry"] = (max(info["ferry"][0] - k, 0), info["ferry"][1] - k)
+    return out
+
+
 def _test_statspanel():
     """Read a real capture of Roblox's debug stats (8 px characters: 100 % Windows / non-Retina Mac) at the text sizes
     of other displays (Windows display scaling 125..300 %, Retina). Source checkouts only (tests/data)."""
@@ -78,14 +87,13 @@ def run():
     from .hud import Hud
     from .settings import Settings
     from .world import ENTRANCE, DESTINATIONS, WAYPOINT, parts
-    from .worldmap import image_bytes, Ground
+    from .worldmap import image_bytes
 
     print(f"frozen={FROZEN}", flush=True)
     assert len(parts()) > 100
     # The whole pipeline (positions, camera tracker, planner, directions, maps, HUD): a bundle missing a module or a
     # data file fails here.
     eng = NavEngine(dest="fineart")
-    eng.ground = Ground()
     # drive into the maze from the entrance (heading +z, i.e. yaw pi): the vehicle camera must follow, and the arrows show
     path = [np.array(ENTRANCE, float) + [0, 0, 2.0 * i] for i in range(12)]
     for i, fix in enumerate(path):
@@ -100,15 +108,26 @@ def run():
     r = eng.router
     route = r.route(np.array(ENTRANCE, float), 1, "fineart")
     assert route is not None and len(route) > 10
-    dirs = Directions(r, eng.roads)
+    dirs = Directions(r, eng.nav)
     man = dirs.next_maneuver(route, None, "Fine Arts Shop")
     assert man and man["text"]
-    # across Lumberland: Wood R Us -> Link's Logic needs the ferry; Wood R Us -> Fine Arts ends in the maze
+    # across Lumberland: Wood R Us -> Link's Logic takes the ferry (along its own route), Safari the toll bridge,
+    # the Swamp the drop off the Volcano and the Rock Bridge; Wood R Us -> Fine Arts ends in the maze
+    from .worldnav import FERRY, ROAD
     wru = np.array(DESTINATIONS["p:wood_r_us"]["pos"], float)
     wroute = eng.planner.route(wru, 1, "p:link_s_logic")
-    assert wroute is not None and len(wroute) > 10 and eng.planner.ferry_at is not None, "no ferry route"
-    wman = dirs.next_maneuver(wroute, None, "Link's Logic", ferry=eng.planner.ferry_at)
+    info = eng.planner.info
+    assert wroute is not None and len(wroute) > 10 and info["ferry"] is not None, "no ferry route"
+    assert (info["tags"] & FERRY).sum() > 100 and (info["tags"] & ROAD).mean() > 0.15, "ferry / roads not followed"
+    wman = dirs.next_maneuver(wroute, None, "Link's Logic", info=info)
     assert wman and wman["text"]
+    i0 = info["ferry"][0]
+    fman = dirs.next_maneuver(wroute[i0 - 5:], None, "Link's Logic", info=_ahead(info, i0 - 5))
+    assert fman["kind"] == "ferry" and fman["text"] == "Drive onto the ferry", fman
+    eng.planner.route(wru, 1, "p:bob_s_shack")
+    assert [e["kind"] for e in eng.planner.info["events"]] == ["toll"], eng.planner.info["events"]
+    eng.planner.route(wru, 1, "p:swamp")
+    assert [e["kind"] for e in eng.planner.info["events"]] == ["rockbridge"], eng.planner.info["events"]
     mroute = eng.planner.route(wru, 1, "fineart")
     assert mroute is not None and np.linalg.norm(mroute[-1] - DESTINATIONS["fineart"]["pos"]) < 30
     img = base_map(r)
