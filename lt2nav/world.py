@@ -75,6 +75,35 @@ def occupancy(open_door):
     return occ
 
 
+NAV_CACHE_VERSION = 1       # bump when NavGraph's saved format or how it's built changes
+
+
+@lru_cache(maxsize=None)
+def _parts_hash():
+    """The maze data and the graph's build settings: a cached graph built from anything else isn't used."""
+    import hashlib
+    from . import navgraph as ng, voxel
+    h = hashlib.sha1((ROOT / "data" / "maze_parts.json").read_bytes())
+    h.update(repr((voxel.V, ng.CLEAR, ng.STEP)).encode())
+    return h.hexdigest()[:10]
+
+
 @lru_cache(maxsize=None)
 def navgraph(open_door):
-    return NavGraph(occupancy(open_door))
+    """Load a compact cached graph when available; otherwise build from occupancy once and compact it."""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    cf = CACHE / f"nav{NAV_CACHE_VERSION}_{_parts_hash()}_{open_door}.npz"   # a new maze or graph format: a new file
+    if cf.exists():
+        return NavGraph.load_compact(cf)
+    g = NavGraph(occupancy(open_door))
+    try:
+        g.save_compact(cf)
+    except OSError:
+        pass
+    # Drop the heavy occupancy from the in-process cache once the graph exists;
+    # LOS now uses the 3D ray-cast model instead of voxel occupancy.
+    try:
+        occupancy.cache_clear()
+    except Exception:
+        pass
+    return g
