@@ -109,6 +109,15 @@ def frontmost(win=None):
     return _exe_name(fg) in ROBLOX_EXES
 
 
+def _window_scale(hwnd):
+    """The window's display scaling (1.0 = 100 %), from its monitor's DPI; 1.0 if Windows can't say."""
+    try:
+        dpi = user32.GetDpiForWindow(wintypes.HWND(hwnd))
+    except Exception:  # noqa: BLE001
+        return 1.0
+    return dpi / 96.0 if dpi else 1.0
+
+
 def _frame_bounds(hwnd):
     """The window's visible frame on screen (what Windows Graphics Capture returns), or None."""
     r = wintypes.RECT()
@@ -189,7 +198,6 @@ class Grabber:
     window_only=True (the default, needed when our overlay is visible to screen sharing / streams): Windows Graphics
     Capture of the Roblox window. window_only=False: a screen copy (mss) with our overlay excluded from capture.
     If Windows Graphics Capture can't start, `window_only_failed` is set and the screen copy is used."""
-    MAX_W = 1600          # large/4K windows are scaled down: the network sees a 448-wide picture anyway
 
     def __init__(self):
         self._sct = None          # mss is per-thread: created on first grab in the capture thread
@@ -245,9 +253,12 @@ class Grabber:
             img = self._grab_screen(win)
         if img is None:
             return None
-        if img.shape[1] > self.MAX_W:
-            s = self.MAX_W / img.shape[1]
-            img = resize_area(np.ascontiguousarray(img), self.MAX_W, int(round(img.shape[0] * s)))
+        # Like macOS's Retina frames brought to point size: with display scaling above 100 % the frame is shrunk
+        # back to 100 %, which is all the debug-stats reader needs (less copying and RAM per frame). Never below
+        # that: a fixed width cap shrank the stats text in big windows until it misread.
+        k = _window_scale(win["handle"])
+        if k > 1.05:
+            img = resize_area(np.ascontiguousarray(img), int(round(img.shape[1] / k)), int(round(img.shape[0] / k)))
         return np.ascontiguousarray(img)
 
 

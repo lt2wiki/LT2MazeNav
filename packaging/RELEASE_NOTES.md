@@ -29,11 +29,12 @@ maze, with an optional autopilot.
 - **Steadier arrows.** The camera pose is smoothed, and yaw and pitch settle when you slow down or stop, so the
   arrows no longer bob while you're standing still. A bad reading of the debug stats can no longer throw your
   position (or the height of the arrows) off: it's checked against the ground and against how far you could have moved.
-- **Less memory on macOS.** The maze's route data is kept in a compact form and the 3D model in half the space,
-  and captured frames are no bigger than needed.
+- **Less memory.** The maze's route data is kept in a compact form and the 3D model in half the space. Captured
+  frames are no bigger than needed: on macOS brought from Retina to normal size, on Windows from your display
+  scaling back to 100 %.
 - **Fixes.** Reading the debug stats copes better when the camera moves (it looks near where the stats were before
   scanning the whole window, and holds your last position for a moment). Large windows (2560 px and wider) read
-  correctly again. After a couple of seconds without a reading, "Position lost for a moment" now gives way to
+  correctly again (on Windows and Linux too, which still shrank big windows' frames to 1600 px). After a couple of seconds without a reading, "Position lost for a moment" now gives way to
   "Open the debug stats" as it should. A changed maze never loads an old cached route graph.
 
 ## What's new in 0.4
