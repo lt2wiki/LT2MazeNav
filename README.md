@@ -1,4 +1,7 @@
-# LT2 Maze Nav
+# LT2 Toolkit
+
+Tools for Roblox's **Lumber Tycoon 2** in one app (formerly LT2 Maze Nav): a window with a tab per feature,
+updates from inside the app. The first feature is the **GPS**:
 
 AR navigation arrows over the Roblox **Lumber Tycoon 2** window (macOS, Windows, Linux/X11), with a sat-nav
 style HUD for **all of Lumberland**: pick a store, landmark or region (the places on the
@@ -25,40 +28,61 @@ position and says so. Read at any display scaling (100-300 %); tested in the gam
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
 
-**[Download the latest version →](https://github.com/lt2wiki/LT2MazeNav/releases/latest)** for macOS (Apple
+**[Download the latest version →](https://github.com/lt2wiki/LT2Toolkit/releases/latest)** for macOS (Apple
 silicon), Windows 10/11 or Linux (X11). Installation steps, permissions and how to check your download are on the
-release page. No account, no analytics and no network access at all. Not affiliated with Roblox Corporation.
+release page. Once installed, the app updates itself (Settings tab). No account, no analytics; the only network
+access is GitHub's releases API, to check for and download updates (the launch check can be turned off). Not affiliated with Roblox Corporation.
 
-## Run the overlay (from source)
+## Run from source
 
 ```bash
 python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once (map export / tools: requirements-dev.txt)
 .venv/bin/pip install --no-deps windows-capture==2.0.1                    # Windows only
-.venv/bin/python -m lt2nav --dest fineart      # or --dest cavern / --dest entrance / any place from the menu
+.venv/bin/python -m lt2toolkit --dest fineart  # or --dest cavern / --dest entrance / any key in lt2nav/world.py DESTINATIONS
 ```
 
-`python -m lt2nav` starts the overlay for the OS: the Cocoa app on macOS (`lt2nav/overlay_app.py`), the Qt app on
-Windows / Linux (`lt2nav/qt_app.py`; `LT2_UI=qt` runs it on macOS too, for testing). Both share `lt2nav/worker.py`;
-the OS-specific capture / keyboard code is in `lt2nav/backends/` (`mac.py`, `win.py`, `x11.py`).
+`python -m lt2toolkit` (or `python -m lt2nav`) opens the app: a Qt window (`lt2toolkit/app.py`) with a tab per
+feature across the top (`lt2toolkit/tabs.py`: the tabs share the width equally, icons only when narrow). It's a plain
+desktop app (Dock icon on macOS, taskbar button elsewhere; no menu-bar / tray icon). On macOS closing the window keeps
+the features running (the Dock icon brings it back, Cmd-Q quits); on Windows and Linux closing the window quits.
 
-- The menu (menu bar item **LT2 Nav** on macOS, tray icon elsewhere) switches the destination (the maze places, then
-  the wiki's places by category: Shops, Regions, Caves, Landforms, Structures, Oddities, People), opens the map, turns
-  the autopilot on/off, sets display options, pauses, or quits.
+**Themes** (Settings > Appearance): Frutiger day and night, GPS (the map's dark look) and Liquid Glass on macOS
+(`NSGlassEffectView` behind the window, `lt2toolkit/macglass.py`). The app's colours are in `lt2toolkit/ui.py`, the
+HUD's in `lt2nav/hudtheme.py`; both follow the one `theme` setting, so the overlay changes with the app.
+
+**Adding a feature:** a module in `lt2toolkit/features/` with a `Feature` subclass (`lt2toolkit/feature.py`: id,
+title, icon, its settings defaults, `page()` for the tab, `start` / `tick` (30 Hz) / `stop`, Dock-menu entries), and its
+class in `lt2toolkit/features/__init__.py`. Icons are inline SVG in `lt2toolkit/icons.py`.
+
+**Updates** (`lt2toolkit/updater.py`): at launch (unless turned off) and on Check now, the app asks GitHub for the
+latest release, offers it in the Settings tab if it's newer and has this platform's file, and on "Update and
+restart" downloads it, checks it against the release's `SHA256SUMS.txt`, unpacks it beside the installed app, and
+a small helper script swaps it in once the app has quit and starts it. Runs from source never update.
+
+**GPS** (`lt2toolkit/features/gps.py` over `lt2nav/`): `lt2nav/controller.py` runs the engine (`lt2nav/worker.py`)
+and the overlay: Cocoa windows on macOS (`lt2nav/mac_overlay.py`, inside Qt's event loop), Qt windows on Windows /
+Linux (`lt2nav/qt_overlay.py`). The OS-specific capture / keyboard code is in `lt2nav/backends/` (`mac.py`,
+`win.py`, `x11.py`).
+
+- The GPS tab turns the whole feature on or off, shows where you are and where you're going, opens the map, turns
+  the autopilot on/off, and sets the display options. Destinations are picked on the big map.
 - **HUD** (`lt2nav/hud.py`, drawn by both front ends): turn-by-turn box ("Turn left · 60 studs · then keep right",
   `lt2nav/directions.py`: turns at road junctions, leaving / joining a road, clear turns across open ground, and what
   the way needs: "Pay Seranok $100 for the bridge", "Blow up the rock pile (dynamite)", "Cross the Rock Bridge",
-  "Drive onto the ferry"; worked out once per route so they hold while you drive), minimap with zoom buttons (heading-up, or
-  the whole map north-up), and a big map (click the minimap; scroll or pinch to zoom, drag to move, smaller places named as you zoom in)
+  "Drive onto the ferry"; worked out once per route so they hold while you drive), minimap with zoom buttons (heading-up in steps of
+  about 1.7x, or the whole map north-up), and a big map (click the minimap; scroll or pinch to zoom, drag to move,
+  smaller places named as you zoom in) with a search box in its title bar for every place (the maze's and the wiki's),
   where clicking a spot sets a waypoint and clicking a dot picks a destination; click the maze outline for the maze
-  map, "◂ Lumberland" to go back. Outside the cave the map is the wiki's map of Lumberland; inside it, the maze. The HUD
-  sits top right by default (the debug stats fill both bottom corners); it can go in any corner and be made
-  see-through (Display > Map position / Map opacity). Arrows, minimap and directions can each be turned off; settings are kept in
+  map, "◂ Lumberland" to go back. While the search box is typed in, the HUD window has the keyboard; it hands it
+  back to Roblox when you pick a place, press Esc or click the game. Outside the cave the map is the wiki's map of Lumberland; inside it, the maze. The HUD
+  sits top right by default (the debug stats fill both bottom corners); drag it and it snaps to the nearest corner,
+  drag its inner edges to resize it, and it can be made see-through (Display > Map opacity). Arrows, minimap and directions can each be turned off; settings are kept in
   `settings.json` in the per-user folder.
 - The overlay only shows while Roblox is the front app. The arrows are click-through; the HUD window takes clicks
   without taking focus from Roblox (a non-activating panel on macOS, `WS_EX_NOACTIVATE` on Windows, no input focus
   on X11), so the game keeps the keyboard.
-- **Screen sharing / streams.** The overlay is visible to Discord / OBS by default (Display > Visible in screen
-  sharing). The app's own capture reads only the Roblox window's picture (Quartz on macOS, Windows Graphics Capture
+- **Screen sharing / streams.** The overlay is visible to Discord / OBS by default (GPS > Show in screen sharing
+  and streams). The app's own capture reads only the Roblox window's picture (Quartz on macOS, Windows Graphics Capture
   via `windows-capture` on Windows, XGetImage of the window on Linux), so the overlay never ends up in the frames
   the app reads. Turning visibility off hides the overlay from all capture (on Windows this also switches the
   app back to a screen copy with the overlay excluded).
@@ -75,7 +99,7 @@ per-user folder in packaged builds (`lt2nav/paths.py`; the checkout folder when 
 Downloads are this repo's GitHub releases.
 
 1. `git tag v0.1.0 && git push origin v0.1.0`. GitHub Actions (`.github/workflows/build.yml`) builds macOS (arm64),
-   Windows and Linux with PyInstaller (`packaging/lt2nav.spec`), runs each build's `--selftest`, and attaches the
+   Windows and Linux with PyInstaller (`packaging/lt2toolkit.spec`), runs each build's `--selftest`, and attaches the
    archives with SHA-256 checksums and keyless Sigstore signatures.
 2. `tools/release.sh v0.1.0` downloads those and creates a **draft** release with
    `SHA256SUMS.txt` and the notes from `packaging/RELEASE_NOTES.md`. Review it, then publish.
@@ -113,6 +137,12 @@ drove the live game from the maze entrance to the Fine Arts Shop. Keep a hand ne
    (`data/world_parts.json`, `lt2nav/render3d.py`), and the one thing it can't see, the scroll zoom, is a setting
    (Display > Camera distance). No image analysis. Dragging the camera round yourself puts the arrows off until
    Roblox swings it back behind the car (within a couple of seconds of driving).
+   On foot players see Roblox's Classic camera instead: it stays where it's put, and W A S D move the character
+   relative to it. Its heading is the direction of travel less the direction of the keys held; the left / right
+   arrow keys turn it at 120°/s, and on macOS a listen-only event tap follows right-button drags (0.36° per point
+   at Camera Sensitivity 1, measured in the game; the GPS tab's Camera sensitivity setting scales it). On foot
+   versus driving is told apart by speed: a character reaches walking speed at once, a car goes faster than anyone
+   walks.
 3. **Routing** (`lt2nav/worldnav.py`, `lt2nav/worldroute.py`, `lt2nav/router.py`): outside the cave, a graph of
    every drivable floor of the map on an 8-stud grid (from a ray-cast scan in Studio: caves, tunnels and the ground
    under bridges too), linked where a car can drive between them (gentle enough slope, headroom, dry; small drops one

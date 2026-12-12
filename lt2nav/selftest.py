@@ -2,7 +2,7 @@
 
 Checks the parts a broken bundle usually lacks: the map data loads (maze, Lumberland roads, world map, places), the
 camera tracker fits, routes plan across the map and into the maze, the HUD builds both maps, the OS backend imports,
-the Qt overlay paints (offscreen).
+the Qt overlay paints (offscreen), and the app shell: tabs, settings, the update path (lt2toolkit/selftest_app.py).
 """
 import os
 import sys
@@ -16,6 +16,54 @@ def _ahead(info, k):
     if info["ferry"] is not None and info["ferry"][1] > k:
         out["ferry"] = (max(info["ferry"][0] - k, 0), info["ferry"][1] - k)
     return out
+
+
+def _hud_shots(hud, settings, W, hst, wst, images, out):
+    """Pictures of the HUD in every theme over a stand-in for the game (LT2_HUD_SHOTS=folder; for looking at)."""
+    from pathlib import Path
+    from PySide6.QtGui import QImage, QLinearGradient, QColor, QPainter
+    from .qt_overlay import paint_cmds
+    from .hudtheme import THEMES
+    Path(out).mkdir(parents=True, exist_ok=True)
+    imgs = {k: QImage.fromData(v) for k, v in images.items()}
+
+    def shot(name, st):
+        img = QImage(1280, 720, QImage.Format_ARGB32)
+        p = QPainter(img)
+        g = QLinearGradient(0, 0, 0, 720)
+        g.setColorAt(0, QColor("#9cc6e8")); g.setColorAt(0.45, QColor("#d7e7f0"))
+        g.setColorAt(0.5, QColor("#6f8f4e")); g.setColorAt(1, QColor("#4d6a35"))
+        p.fillRect(img.rect(), g)
+        p.setRenderHint(QPainter.Antialiasing)
+        hud.build(1280, 720, st)
+        paint_cmds(p, hud.build(1280, 720, st), imgs)
+        p.end()
+        img.save(str(Path(out) / f"{name}.png"))
+
+    for t in THEMES:
+        settings["theme"] = t
+        W.maze = True
+        hud.big_open = False
+        shot(f"{t}-minimap", hst)
+        W.maze = False
+        hud.big_open = True
+        hud.show_big(hud.frame())
+        shot(f"{t}-bigmap", wst)
+        hud.set_search(True)
+        for ch in "sh":
+            hud.key("", ch)
+        shot(f"{t}-search", wst)
+        hud.set_search(False)
+        hud.show_big(MAZE_FRAME())
+        shot(f"{t}-maze", hst)
+        hud.big_open = False
+    settings["theme"] = "day"
+    W.maze = True
+
+
+def MAZE_FRAME():
+    from .hud import MAZE
+    return MAZE
 
 
 def _test_statspanel():
@@ -85,7 +133,8 @@ def run():
     from .minimap import base_map
     from .directions import Directions
     from .hud import Hud
-    from .settings import Settings
+    from lt2toolkit.settings import Settings
+    from .controller import DEFAULTS as NAV_DEFAULTS
     from .world import ENTRANCE, DESTINATIONS, WAYPOINT, parts
     from .worldmap import image_bytes
 
@@ -94,8 +143,31 @@ def run():
     # The whole pipeline (positions, camera tracker, planner, directions, maps, HUD): a bundle missing a module or a
     # data file fails here.
     eng = NavEngine(dest="fineart")
+    # on foot, walking diagonally (W + A held) north (-z, yaw 0): the camera faces 45 degrees right of the travel
+    # direction, and stays put when the keys change
+    for i in range(10):
+        eng.step(np.full((720, 1280, 3), 40, np.uint8), t=i * 0.1, keys={"thr": 1.0, "steer": -1.0, "strafe": -1.0,
+                 "turn": 0.0, "t": 0}, fix=np.array([200.0, 5.0, -100.0 - 1.6 * i]))
+    assert eng.vcam.mode == "foot" and eng.vcam.ready and abs(eng.vcam.yaw + np.pi / 4) < 0.05, \
+        f"on-foot camera heading {eng.vcam.mode} {eng.vcam.yaw}"
+    # standing still, dragging the camera round with the right mouse button: 125 points at Camera Sensitivity 2 turn
+    # it 90 degrees right; walking (W) afterwards agrees
+    eng.set_sensitivity(2.0)
+    fix = np.array([200.0, 5.0, -100.0 - 1.6 * 9])
+    for i in range(5):
+        eng.step(np.full((720, 1280, 3), 40, np.uint8), t=1.0 + i * 0.1, keys={"thr": 0.0, "steer": 0.0, "strafe": 0.0,
+                 "turn": 0.0, "mdx": 25.0, "mdy": 0.0, "t": 0}, fix=fix)
+    yaw_true = -np.pi / 4 - np.pi / 2
+    assert abs(eng.vcam.yaw - yaw_true) < 0.05, f"camera drag not followed {eng.vcam.yaw}"
+    for i in range(1, 12):
+        p = fix + 1.6 * i * np.array([-np.sin(yaw_true), 0, -np.cos(yaw_true)])
+        eng.step(np.full((720, 1280, 3), 40, np.uint8), t=1.5 + i * 0.1, keys={"thr": 1.0, "steer": 0.0, "strafe": 0.0,
+                 "turn": 0.0, "mdx": 0.0, "mdy": 0.0, "t": 0}, fix=p)
+    assert abs(eng.vcam.yaw - yaw_true) < 0.05, f"walking after a drag {eng.vcam.yaw}"
+    eng.set_sensitivity(1.0)
+    eng.reset_tracking()
     # drive into the maze from the entrance (heading +z, i.e. yaw pi): the vehicle camera must follow, and the arrows show
-    path = [np.array(ENTRANCE, float) + [0, 0, 2.0 * i] for i in range(12)]
+    path = [np.array(ENTRANCE, float) + [0, 0, 3.0 * i] for i in range(12)]
     for i, fix in enumerate(path):
         st = eng.step(np.full((720, 1280, 3), 40, np.uint8), t=i * 0.1, keys={"thr": 0.0, "steer": 0.0, "t": i * 0.1},
                       fix=fix)
@@ -159,7 +231,9 @@ def run():
 
     import tempfile
     from pathlib import Path
-    hud = Hud(_W(), Settings(Path(tempfile.gettempdir()) / "lt2nav_selftest_settings.json"))
+    _settings = Settings(Path(tempfile.mkdtemp()) / "settings.json")
+    _settings.register(NAV_DEFAULTS)
+    hud = Hud(_W(), _settings)
     hst = {"route_full": route, "maneuver": man, "remaining": 500.0, "showing": True, "status": "", "dest": "fineart"}
     n_cmds = len(hud.build(1280, 720, hst))
     hud.big_open = True
@@ -189,8 +263,41 @@ def run():
     wx, wy, ww, wh = hud._layout["big_world"]
     hud.press(wx + ww / 2, wy + wh / 2); hud.release(wx + ww / 2, wy + wh / 2)
     assert hud.big_frame is WORLD, "the Lumberland button didn't go back"
+    # the search box in the big map's bar: type, pick, and the map goes to the place
+    picked = []
+    hud.on_dest = picked.append
+    sx, sy, sw, sh = hud._layout["big_search"]
+    hud.press(sx + 20, sy + sh / 2); hud.release(sx + 20, sy + sh / 2)
+    assert hud.search_on, "search box didn't take the click"
+    for ch in "wood r":
+        hud.key("", ch)
+    hud.build(1280, 720, wst)
+    assert hud._layout.get("big_results"), "search found nothing"
+    hud.key("enter")
+    assert picked == ["p:wood_r_us"] and not hud.search_on and hud.big_frame is WORLD, picked
+    hud.on_dest = None
     hud.big_open = False
     _W.maze = True
+    # the minimap: dragged to the other side it snaps to that corner; its inner edge resizes it
+    from .hud import SIZE_MAX, zoom_levels
+    _settings["hud_corner"] = "tr"
+    hud.build(1280, 720, hst)
+    gx, gy, gw, gh = hud._layout["group"]
+    hud.press(gx + gw / 2, gy + gh / 2); hud.drag(gx + gw / 2 - 500, gy + gh / 2 + 400)
+    hud.build(1280, 720, hst)
+    assert "ghost" in hud._layout and hud.moving()
+    hud.release(gx + gw / 2 - 500, gy + gh / 2 + 400)
+    assert _settings["hud_corner"] == "bl", _settings["hud_corner"]
+    hud._slide = None
+    hud.build(1280, 720, hst)
+    gx, gy, gw, gh = hud._layout["group"]
+    ex = gx + gw                                    # bottom left: the right edge faces the middle
+    assert hud.edge_at(ex, gy + gh / 2) == "h"
+    hud.press(ex, gy + gh / 2); hud.drag(ex + gw * 0.5, gy + gh / 2); hud.release(ex + gw * 0.5, gy + gh / 2)
+    assert 1.4 < _settings["hud_size"] <= SIZE_MAX, _settings["hud_size"]
+    assert len(zoom_levels(MAZE)) >= 5 and len(zoom_levels(WORLD)) >= 7
+    for key in ("hud_corner", "hud_size"):
+        _settings[key] = NAV_DEFAULTS[key]
     assert n_cmds > 10 and n_big > 10 and n_world > 10
     print(f"pipeline: {len(st)} state keys, maze route {len(route)} points ({man['text']}), "
           f"world route {len(wroute)} points ({wman['text']}), waypoint route {len(wp_route)} points, "
@@ -201,12 +308,12 @@ def run():
     print("backend:", be.NAME, flush=True)
     if sys.platform == "darwin":
         import importlib            # PyObjC checks the view classes' method signatures on import
-        importlib.import_module(".overlay_app", __package__)
-    if sys.platform != "darwin" or os.environ.get("LT2_SELFTEST_QT") == "1":
+        importlib.import_module(".mac_overlay", __package__)
+    if True:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtGui import QImage
         from PySide6.QtWidgets import QApplication
-        from .qt_app import Overlay
+        from .qt_overlay import Overlay
 
         class W:                      # minimal stand-in for the worker
             message = ""
@@ -226,7 +333,7 @@ def run():
         img.fill(0)
         ov.render(img)
         assert img.pixelColor(320, 250).alpha() > 0, "overlay didn't paint"
-        from .qt_app import paint_cmds
+        from .qt_overlay import paint_cmds
         himg = QImage(1280, 720, QImage.Format_ARGB32)
         himg.fill(0)
         from PySide6.QtGui import QPainter
@@ -236,8 +343,12 @@ def run():
         assert any(himg.pixelColor(x, y).alpha() > 0 for x in range(0, 1280, 16) for y in range(0, 720, 16)), \
             "HUD didn't paint"
         print("qt: overlay and HUD painted", flush=True)
+        if os.environ.get("LT2_HUD_SHOTS"):
+            _hud_shots(hud, _settings, _W, hst, wst, images, os.environ["LT2_HUD_SHOTS"])
         if sys.platform == "win32" and os.environ.get("LT2_SELFTEST_WGC") == "1":
             _test_window_capture(app)
+        from lt2toolkit.selftest_app import run as app_selftest
+        app_selftest(app)
         del app
     print(f"SELFTEST OK ({time.time() - t0:.1f}s)", flush=True)
     return 0

@@ -6,7 +6,8 @@ Every backend module provides
                       "tb": title-bar height cropped from the image}  or None
     Grabber().grab(win) -> BGR uint8 image of win["bounds"]
     frontmost(win=None) -> is Roblox the active app
-    KeySampler: thread with take() -> {"thr", "steer", "dt", "t"} (W-S and D-A duty since the last call)
+    KeySampler: thread with take() -> {"thr", "steer", "strafe", "turn", "dt", "t"} (W-S, D-A, D-A letters
+    only and right-left arrows only: duty since the last call)
     Keys: set(k, on) / tap(k) / release_all() / .down    for k in w a s d i
     post_access_ok(prompt=False)
 Coordinates are in the units the backend's overlay window uses (points on macOS, physical pixels on Windows,

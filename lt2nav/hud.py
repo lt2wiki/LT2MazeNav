@@ -1,7 +1,7 @@
 """The clickable HUD: turn-by-turn box, minimap with zoom buttons, and the big map for picking a waypoint.
 
 Toolkit-neutral: Hud.build() returns a list of drawing commands in overlay coordinates (logical pixels of the game
-area), and Hud.click() handles a click at a point. The macOS (Cocoa) and Windows / Linux (Qt) front ends paint the
+area), and Hud.press() / drag() / release() / key() handle the mouse and keyboard. The macOS (Cocoa) and Windows / Linux (Qt) front ends paint the
 commands in a small window of their own that takes clicks without taking focus from Roblox (see Hud.region).
 
 Commands (colours are (r, g, b, a) floats):
@@ -13,6 +13,9 @@ Commands (colours are (r, g, b, a) floats):
     ("poly", pts, fill, stroke, stroke_w)
     ("circle", cx, cy, r, fill, stroke, stroke_w)
     ("text", s, x, y, size, bold, colour, align)   y = top of the text; align "l" / "c" / "r" (x = left / centre / right)
+    ("textcaret", s, x, y, size, colour, caret)    left-aligned text with a text cursor after it (caret: colour/None)
+    ("glass", x, y, w, h, radius, fill)  a Liquid Glass panel (macOS); painters without it fill the rect instead
+Fills may be a colour or a vertical gradient ("grad", top, bottom) (lt2nav/hudtheme.py).
 """
 import math
 import time
@@ -21,14 +24,15 @@ import numpy as np
 
 from .directions import fmt_dist
 from . import minimap, worldmap
+from .hudtheme import palette, with_alpha
 from .world import DESTINATIONS, ENTRANCE, WAYPOINT
 
 CORNERS = ("br", "bl", "tr", "tl")
 OPACITIES = ((1.0, "Solid"), (0.75, "75%"), (0.55, "55%"), (0.35, "35%"))
-ZOOMS = (100.0, 200.0, 400.0, None)      # minimap width in studs; None = the whole maze, north up
-
-PANEL = (0.07, 0.08, 0.10, 0.90)
-PANEL_EDGE = (1, 1, 1, 0.16)
+# minimap widths in studs, each about 1.7x the last; 0 = the whole map, north up. A map only offers the steps well
+# short of its own width (zoom_levels), so the last step in from "whole map" isn't a sudden jump.
+ZOOM_STEPS = (80, 140, 240, 400, 700, 1200, 2000, 3400)
+SIZE_MIN, SIZE_MAX = 0.6, 2.2           # how far the minimap can be scaled from its edges
 MAP_BG = {"world": (0.02, 0.57, 0.67, 1.0)}      # the wiki map's sea
 LABEL_CATS = ("Maze", "Shops", "Regions")        # destinations named on the big map at any zoom
 # the rest are named once zoomed in this far (zoom 1 = the whole map)
@@ -70,8 +74,6 @@ def _dashes(pts, on, off):
         out.append(np.stack([np.interp(u, s, pts[:, 0]), np.interp(u, s, pts[:, 1])], 1))
         t += on + off
     return out
-BUTTON = (0.16, 0.17, 0.20, 0.92)
-WARN = (1.0, 0.58, 0.42, 1)
 
 
 def _rot(a):
@@ -195,6 +197,19 @@ def turn_icon(kind, cx, cy, s, col):
     return out
 
 
+def zoom_levels(frame):
+    """The minimap zoom steps for a map picture: the ones well short of its width, then the whole map (0)."""
+    return [z for z in ZOOM_STEPS if z < frame.w * 0.55] + [0]
+
+
+def _ease(t):
+    t = min(1.0, max(0.0, t))
+    return 1 - (1 - t) ** 3
+
+
+SLIDE_TIME = 0.2           # s: the minimap gliding into its corner after a drag
+
+
 class Hud:
     def __init__(self, worker, settings):
         self.worker = worker
@@ -203,10 +218,21 @@ class Hud:
         self.big_frame = None        # the big map's picture (MAZE / WORLD), chosen when it opens
         self.big_zoom = 1.0          # 1 = the whole picture fits
         self.big_center = None       # world (x, z) at the middle of the big map
-        self._press = None           # (x, y, centre at press, dragging)
+        self._press = None           # what the mouse button went down on (a dict; see press())
+        self._drag = None            # (dx, dy): the minimap being carried by the mouse
+        self._slide = None           # (dx, dy, t0): the minimap gliding into its corner
+        self._live_size = None       # the minimap's size while it's being resized
         self.flash = None            # (text, until)
         self.hover = None
         self._layout = {}
+        self._last = (1280, 720, None)
+        self.P = palette(settings)
+        # the big map's search box
+        self.search_on = False
+        self.search_text = ""
+        self.search_sel = 0
+        self.on_focus = None         # overlay hook: fn(on) gives the HUD window the keyboard (or gives it back)
+        self.on_dest = None          # controller hook: fn(key) sets (and remembers) the destination
 
     # ------------------------------------------------------------------------------------------- big map state
     @property
@@ -217,6 +243,8 @@ class Hud:
     def big_open(self, on):
         if on and not self._big_open:
             self.show_big(self.frame())
+        if not on:
+            self.set_search(False)
         self._big_open = bool(on)
 
     def show_big(self, fr):
@@ -242,40 +270,86 @@ class Hud:
         c[1] = min(max(c[1], fr.z0 + half_z), fr.z1 - half_z)
         self.big_center = c
 
+    # ------------------------------------------------------------------------------------------- minimap state
+    def size(self):
+        if self._live_size is not None:
+            return self._live_size
+        try:
+            return min(SIZE_MAX, max(SIZE_MIN, float(self.settings.get("hud_size", 1.0))))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def corner(self):
+        c = self.settings.get("hud_corner", "tr")
+        return c if c in CORNERS else "tr"
+
+    def zoom_index(self, fr):
+        """(levels, index of the current minimap zoom among them)."""
+        lv = zoom_levels(fr)
+        try:
+            z = float(self.settings.get("minimap_zoom", 240))
+        except (TypeError, ValueError):
+            z = 240.0
+        if z <= 0:
+            return lv, len(lv) - 1
+        i = min(range(len(lv) - 1), key=lambda j: abs(math.log(lv[j] / z))) if len(lv) > 1 else 0
+        return lv, i
+
+    def moving(self):
+        """The minimap is being dragged, resized or is gliding into its corner (the HUD window then covers the
+        game, so the map can be drawn anywhere and the mouse stays with it)."""
+        if self._slide and time.time() - self._slide[2] >= SLIDE_TIME:
+            self._slide = None
+        return bool(self._drag or self._slide or self._live_size is not None)
+
     # ------------------------------------------------------------------------------------------- layout
     def layout(self, W, H, st):
+        self._last = (W, H, st)
+        self.P = palette(self.settings)
+        k0 = min(1.5, max(0.8, W / 1280.0))
+        if self.big_open and self.worker.map_ready():
+            return self._big_layout(W, H, k0)
+        L = self._mini_layout(W, H, st, self.corner(), self.size(), k0)
+        dx = dy = 0.0
+        if self._drag:
+            dx, dy = self._drag
+        elif self._slide and time.time() - self._slide[2] < SLIDE_TIME:
+            f = 1 - _ease((time.time() - self._slide[2]) / SLIDE_TIME)
+            dx, dy = self._slide[0] * f, self._slide[1] * f
+        if dx or dy:
+            for key in ("map", "gps", "group"):
+                if key in L:
+                    x, y, w, h = L[key]
+                    L[key] = (x + dx, y + dy, w, h)
+            for key in ("zoom_in", "zoom_out"):
+                if key in L:
+                    x, y, r = L[key]
+                    L[key] = (x + dx, y + dy, r)
+        if "group" in L:
+            gx, gy, gw, gh = L["group"]
+            L["region"] = (0, 0, W, H) if self.moving() else (gx - 6, gy - 6, gw + 12, gh + 12)
+        if self._drag and "group" in L:             # where it will land: a faint outline in that corner
+            gx, gy, gw, gh = L["group"]
+            tgt = self._corner_at(gx + gw / 2, gy + gh / 2, W, H)
+            G = self._mini_layout(W, H, st, tgt, self.size(), k0).get("group")
+            if G:
+                L["ghost"] = G
+        return L
+
+    def _mini_layout(self, W, H, st, corner, size, k0):
         s = self.settings
-        k = min(1.5, max(0.8, W / 1280.0))
-        M = 14 * k
-        PW = min(300 * k, W * 0.32)
-        L = {"k": k}
-        have_map = self.worker.map_ready()
-        if self.big_open and have_map:
-            fr = self._big_fr()
-            bw = min(W * 0.86, (H * 0.86 - 44 * k) * fr.w / fr.h)
-            bh = bw * fr.h / fr.w
-            bx, by = (W - bw) / 2, (H - bh - 44 * k) / 2 + 44 * k
-            L["big"] = (bx, by, bw, bh)
-            L["big_bar"] = (bx, by - 44 * k, bw, 44 * k)
-            L["big_close"] = (bx + bw - 22 * k, by - 22 * k, 14 * k)
-            L["big_zin"] = (bx + bw - 24 * k, by + 26 * k, 15 * k)
-            L["big_zout"] = (bx + bw - 24 * k, by + 62 * k, 15 * k)
-            right = bx + bw - 46 * k
-            if WAYPOINT in self.worker.router_targets():
-                L["big_clear"] = (right - 130 * k, by - 36 * k, 130 * k, 28 * k)
-                right -= 140 * k
-            if fr is MAZE and WORLD.key in self.worker.images:
-                L["big_world"] = (right - 120 * k, by - 36 * k, 120 * k, 28 * k)
-            L["region"] = (bx - 2, by - 44 * k - 2, bw + 4, bh + 44 * k + 4)
-            return L
-        corner = s["hud_corner"] if s["hud_corner"] in CORNERS else "tr"
+        k = k0 * size
+        k = min(k, W * 0.6 / 300.0, H * 0.55 / (300 * 0.64 + 70))     # never bigger than the game area allows
+        M = 14 * k0
+        PW = 300 * k
+        L = {"k": k, "corner": corner}
         top, left = corner[0] == "t", corner[1] == "l"
         px = M if left else W - M - PW
         # top corners: clear of Roblox's top bar (and, on the right, the start of the player list)
         y0 = max(M, H * (0.075 if left else 0.09)) if top else H - M
         y = y0
         items = []
-        if s["show_minimap"] and have_map:
+        if s["show_minimap"] and self.worker.map_ready():
             items.append(("map", PW * 0.64))
         man = st.get("maneuver") if st else None
         if s["show_directions"] and man is not None and st.get("route") is not None and not st.get("arrived"):
@@ -290,12 +364,47 @@ class Hud:
                 y -= hh + 8 * k
         if "map" in L:
             mx, my, mw, mh = L["map"]
-            zx = mx + mw - 20 * k
-            L["zoom_in"] = (zx, my + 20 * k, 13 * k)
-            L["zoom_out"] = (zx, my + 50 * k, 13 * k)
+            r = 13 * k
+            zx = mx + mw - 9 * k - r
+            L["zoom_in"] = (zx, my + 9 * k + r, r)
+            L["zoom_out"] = (zx, my + 9 * k + 3 * r + 6 * k, r)
         if items:
             ya, yb = (y0, y - 8 * k) if top else (y + 8 * k, y0)
-            L["region"] = (px - 2, ya - 2, PW + 4, yb - ya + 4)
+            L["group"] = (px, ya, PW, yb - ya)
+        return L
+
+    def _big_layout(self, W, H, k):
+        fr = self._big_fr()
+        bar = 44 * k
+        bw = min(W * 0.86, (H * 0.86 - bar) * fr.w / fr.h)
+        bh = bw * fr.h / fr.w
+        bx, by = (W - bw) / 2, (H - bh - bar) / 2 + bar
+        L = {"k": k}
+        L["big"] = (bx, by, bw, bh)
+        L["big_bar"] = (bx, by - bar, bw, bar)
+        r = 14 * k                                         # the X and the zoom buttons: one size, one column
+        cx = bx + bw - 8 * k - r
+        L["big_close"] = (cx, by - bar / 2, r)
+        L["big_zin"] = (cx, by + 8 * k + r, r)
+        L["big_zout"] = (cx, by + 8 * k + 3 * r + 8 * k, r)
+        right = cx - r - 10 * k
+        bt, bh2 = by - bar + 8 * k, 28 * k
+        if WAYPOINT in self.worker.router_targets():
+            L["big_clear"] = (right - 124 * k, bt, 124 * k, bh2)
+            right -= 132 * k
+        if fr is MAZE and WORLD.key in self.worker.images:
+            L["big_world"] = (right - 116 * k, bt, 116 * k, bh2)
+            right -= 124 * k
+        title = "Maze" if fr is MAZE else "Lumberland"
+        sx = bx + 16 * k + len(title) * 17 * k * 0.6 + 14 * k
+        sw = min(340 * k, right - 2 * k - sx)
+        if sw >= 110 * k:
+            L["big_search"] = (sx, bt, sw, bh2)
+            if self.search_on:
+                rw = max(sw, 260 * k)
+                L["big_results"] = [((sx, bt + bh2 + 6 * k + i * 28 * k, rw, 28 * k), key)
+                                    for i, key in enumerate(self.matches(self.search_text)[:8])]
+        L["region"] = (bx - 2, by - bar - 2, bw + 4, bh + bar + 4)
         return L
 
     def region(self, W, H, st):
@@ -310,8 +419,39 @@ class Hud:
             return 0.55
 
     def _fill(self, col, extra=0.0):
-        """A background colour at the user's HUD opacity (text and the route stay solid)."""
-        return (col[0], col[1], col[2], min(1.0, self._opacity() + extra))
+        """A background (colour or gradient) at the user's HUD opacity (text and the route stay solid)."""
+        return with_alpha(col, min(1.0, self._opacity() + extra))
+
+    def _panel(self, cmds, x, y, w, h, r, extra=0.0, edge=True):
+        """A theme panel: real glass under Liquid Glass (macOS), else the theme's fill at the HUD opacity."""
+        P = self.P
+        if P.get("glass"):
+            cmds.append(("glass", x, y, w, h, r, self._fill(P["panel"], extra)))
+        else:
+            cmds.append(("rect", x, y, w, h, r, self._fill(P["panel"], extra), None, 0))
+        if edge:
+            cmds.append(("rect", x, y, w, h, r, None, P["edge"], 1))
+
+    def _button(self, cmds, cx, cy, r, glyph, on=True):
+        """A round button with a drawn glyph ("+", "-", "x"): lines, so it sits exactly in the middle."""
+        P = self.P
+        cmds.append(("circle", cx, cy, r, P["button"], P["button_edge"], 1))
+        col = P["glyph"] if on else P["glyph_off"]
+        d = r * 0.40
+        w = max(1.6, r * 0.15)
+        if glyph == "x":
+            d *= 0.85
+            cmds.append(("line", np.array([[cx - d, cy - d], [cx + d, cy + d]]), col, w))
+            cmds.append(("line", np.array([[cx - d, cy + d], [cx + d, cy - d]]), col, w))
+            return
+        cmds.append(("line", np.array([[cx - d, cy], [cx + d, cy]]), col, w))
+        if glyph == "+":
+            cmds.append(("line", np.array([[cx, cy - d], [cx, cy + d]]), col, w))
+
+    @staticmethod
+    def _text_mid(cmds, s, x, cy, size, bold, col, align):
+        """Text centred vertically on cy."""
+        cmds.append(("text", s, x, cy - size * 0.58, size, bold, col, align))
 
     # ------------------------------------------------------------------------------------------- pose
     def frame(self):
@@ -333,6 +473,10 @@ class Hud:
         if "big" in L:
             self._big_map(cmds, L, st, car)
         else:
+            if "ghost" in L:
+                k = L["k"]
+                x, y, w, h = L["ghost"]
+                cmds.append(("rect", x, y, w, h, self.P["radius"] * k, (1, 1, 1, 0.10), (1, 1, 1, 0.55), 2))
             if "gps" in L:
                 self._gps(cmds, L, st)
             if "map" in L:
@@ -342,31 +486,34 @@ class Hud:
             if r:
                 k = L["k"]
                 x, y, w, h = r
-                cmds.append(("rect", x + w / 2 - 110 * k, y + h - 40 * k, 220 * k, 28 * k, 8 * k, (0.25, 0.05, 0.05, 0.9),
-                             None, 0))
-                cmds.append(("text", self.flash[0], x + w / 2, y + h - 35 * k, 13 * k, True, WHITE, "c"))
+                cmds.append(("rect", x + w / 2 - 110 * k, y + h - 40 * k, 220 * k, 28 * k, 14 * k,
+                             (0.55, 0.10, 0.08, 0.92), None, 0))
+                self._text_mid(cmds, self.flash[0], x + w / 2, y + h - 26 * k, 13 * k, True, WHITE, "c")
         return cmds
 
     def _gps(self, cmds, L, st):
         k = L["k"]
+        P = self.P
+        R = P["radius"] * k * 0.8
         x, y, w, h = L["gps"]
         man = st["maneuver"]
-        cmds.append(("rect", x, y, w, h, 12 * k, self._fill(PANEL), PANEL_EDGE, 1))
+        self._panel(cmds, x, y, w, h, R)
         box = h
-        cmds.append(("rect", x + w - box, y, box, h, 12 * k, ROUTE, None, 0))
-        cmds.append(("rect", x + w - box, y, 14 * k, h, 0, ROUTE, None, 0))        # square off the left edge
-        cmds += turn_icon(man["kind"], x + w - box / 2, y + h / 2, h * 0.78, (1, 1, 1, 1))
+        cmds.append(("rect", x + w - box, y, box, h, R, P["accent"], None, 0))
+        cmds.append(("rect", x + w - box, y, R + 2, h, 0, P["accent"], None, 0))        # square off its left edge
+        cmds += turn_icon(man["kind"], x + w - box / 2, y + h / 2, h * 0.78, P["on_accent"])
         room = w - box - 24 * k                          # text width available: long instructions get smaller
         size = max(12 * k, min(19 * k, room / (0.56 * max(len(man["text"]), 1))))
-        cmds.append(("text", man["text"], x + 16 * k, y + 9 * k + (19 * k - size) * 0.6, size, True, WHITE, "l"))
+        cmds.append(("text", man["text"], x + 16 * k, y + 9 * k + (19 * k - size) * 0.6, size, True, P["text"], "l"))
         sub = fmt_dist(man["dist"])
         then = man.get("then")
         if then:
             sub += "  ·  then " + then["text"][:1].lower() + then["text"][1:]
         size2 = max(11 * k, min(15 * k, room / (0.5 * max(len(sub), 1))))
-        cmds.append(("text", sub, x + 16 * k, y + 35 * k, size2, False, DIM, "l"))
+        cmds.append(("text", sub, x + 16 * k, y + 35 * k, size2, False, P["dim"], "l"))
 
     def _route_and_markers(self, cmds, view, st, car, k, heading_up, clamp, all_places=True):
+        P = self.P
         route = st.get("route_full") if st else None
         if route is not None and len(route) > 1:
             pts = view.to_screen(np.asarray(route)[:, [0, 2]])
@@ -430,7 +577,7 @@ class Hud:
         if car is not None:
             cx, cz, yaw = car
             p = view.to_screen(np.array([cx, cz]))[0]
-            cmds.append(("circle", p[0], p[1], 10 * k, (0.08, 0.09, 0.11, 0.95), (1, 1, 1, 0.9), 1.5 * k))
+            cmds.append(("circle", p[0], p[1], 10 * k, P["puck"], P["puck_edge"], 1.5 * k))
             # arrow pointing along the car's heading, in screen space
             f = np.array([-math.sin(yaw), -math.cos(yaw)]) @ view.R.T
             f = f / max(np.linalg.norm(f), 1e-6)
@@ -441,13 +588,16 @@ class Hud:
 
     def _minimap(self, cmds, L, st, car):
         k = L["k"]
+        P = self.P
+        R = P["radius"] * k
         x, y, w, h = r = L["map"]
-        zoom = ZOOMS[max(0, min(len(ZOOMS) - 1, self.settings["map_zoom"]))]
-        cmds.append(("rect", x, y, w, h, 14 * k, self._fill(PANEL), None, 0))
-        cmds.append(("clip", x, y, w, h, 14 * k))
-        if zoom is None or car is None:
+        fr = self.frame()
+        levels, zi = self.zoom_index(fr)
+        zoom = levels[zi]
+        self._panel(cmds, x, y, w, h, R, edge=False)
+        cmds.append(("clip", x, y, w, h, R))
+        if zoom == 0 or car is None:
             # the whole map, north up
-            fr = self.frame()
             kpx = min(w / fr.w, h / fr.h) * 0.98
             view = MapView(r, fr.center, kpx, 0.0, frame=fr)
             heading_up = False
@@ -456,80 +606,121 @@ class Hud:
             # rotate so the car's heading points up the screen: map forward f -> (0, -1)
             f = np.array([-math.sin(yaw), -math.cos(yaw)])
             ang = math.atan2(-1, 0) - math.atan2(f[1], f[0])
-            view = MapView(r, (cx, cz), w / zoom, ang, anchor=(0.5, 0.68), frame=self.frame())
+            view = MapView(r, (cx, cz), w / zoom, ang, anchor=(0.5, 0.68), frame=fr)
             heading_up = True
         if view.frame.key in MAP_BG:                    # the sea goes on past the picture's edge
-            cmds.append(("rect", x, y, w, h, 14 * k, self._fill(MAP_BG[view.frame.key]), None, 0))
+            cmds.append(("rect", x, y, w, h, 0, self._fill(MAP_BG[view.frame.key]), None, 0))
         cmds.append(("image", view.frame.key, view.visible_image_rect(), view.image_matrix(),
                      min(1.0, self._opacity() + 0.25)))
         self._route_and_markers(cmds, view, st, car, k, heading_up, clamp=True, all_places=False)
         cmds.append(("unclip",))
-        cmds.append(("rect", x, y, w, h, 14 * k, None, PANEL_EDGE, 1))
+        cmds.append(("rect", x, y, w, h, R, None, P["edge"], 1))
         # north marker on the edge
         if heading_up:
             c = np.array([x + w / 2, y + h / 2])
             nd = np.array([0.0, -1.0]) @ view.R.T
             t = min((w / 2 - 12 * k) / max(abs(nd[0]), 1e-6), (h / 2 - 12 * k) / max(abs(nd[1]), 1e-6))
             q = c + nd * t
-            cmds.append(("circle", q[0], q[1], 9 * k, (0.08, 0.09, 0.11, 0.95), (1, 1, 1, 0.8), 1))
-            cmds.append(("text", "N", q[0], q[1] - 7 * k, 11 * k, True, WHITE, "c"))
+            cmds.append(("circle", q[0], q[1], 9 * k, P["puck"], P["puck_edge"], 1))
+            self._text_mid(cmds, "N", q[0], q[1], 11 * k, True, WHITE, "c")
         # remaining distance, top left
         rem = st.get("remaining") if st else None
         if rem is not None and st.get("showing"):
-            cmds.append(("rect", x + 8 * k, y + 8 * k, 92 * k, 22 * k, 7 * k, (0, 0, 0, 0.45), None, 0))
-            cmds.append(("text", fmt_dist(rem), x + 54 * k, y + 11 * k, 12 * k, True, WHITE, "c"))
+            cy = y + 9 * k + 13 * k
+            cmds.append(("rect", x + 9 * k, y + 9 * k, 92 * k, 26 * k, 13 * k, P["chip"], None, 0))
+            self._text_mid(cmds, fmt_dist(rem), x + 55 * k, cy, 12 * k, True, P["chip_text"], "c")
         # zoom buttons
-        for key, label in (("zoom_in", "+"), ("zoom_out", "–")):
+        for key, glyph in (("zoom_in", "+"), ("zoom_out", "-")):
             bx, by, br = L[key]
-            enabled = (self.settings["map_zoom"] > 0) if key == "zoom_in" else (self.settings["map_zoom"] < len(ZOOMS) - 1)
-            cmds.append(("circle", bx, by, br, self._fill(BUTTON, 0.15), (1, 1, 1, 0.35 if enabled else 0.12), 1))
-            cmds.append(("text", label, bx, by - 10 * k, 17 * k, True, WHITE if enabled else (1, 1, 1, 0.35), "c"))
+            on = zi > 0 if key == "zoom_in" else zi < len(levels) - 1
+            self._button(cmds, bx, by, br, glyph, on)
 
     def _big_map(self, cmds, L, st, car):
         k = L["k"]
+        P = self.P
+        R = P["radius"] * k
         x, y, w, h = L["big"]
         bx, by, bw, bh = L["big_bar"]
         view = self._big_view(L)
-        cmds.append(("rect", bx - 2, by - 2, bw + 4, bh + h + 4, 14 * k, (0.06, 0.07, 0.08, 0.94), PANEL_EDGE, 1))
+        # one panel: the bar on top, the map filling the rest edge to edge (square where it meets the bar,
+        # rounded with the panel at the bottom)
+        if P.get("glass"):
+            cmds.append(("glass", bx, by, bw, bh + h, R, with_alpha(P["panel"], 0.96)))
+        else:
+            cmds.append(("rect", bx, by, bw, bh + h, R, with_alpha(P["panel"], 0.97), None, 0))
         title = "Maze" if view.frame is MAZE else "Lumberland"
-        cmds.append(("text", title, bx + 16 * k, by + 11 * k, 17 * k, True, WHITE, "l"))
-        hx = bx + (70 if view.frame is MAZE else 116) * k
-        room = min([L[key][0] for key in ("big_clear", "big_world") if key in L] + [L["big_close"][0] - 20 * k]) - hx
-        for hint in ("Scroll to zoom, drag to move. Click a spot for a waypoint, or a dot for a destination"
-                     + ("; the maze to open it" if view.frame is WORLD else ""),
-                     "Scroll: zoom \u00B7 drag: move \u00B7 click: waypoint / destination"
-                     + (" / maze" if view.frame is WORLD else ""),
-                     "Scroll to zoom, drag to move"):
-            if len(hint) * 11 * k * 0.5 <= room:
-                cmds.append(("text", hint, hx, by + 15 * k, 11 * k, False, DIM, "l"))
-                break
-        for key, label in (("big_clear", "Clear waypoint"), ("big_world", "\u25C2 Lumberland")):
+        self._text_mid(cmds, title, bx + 16 * k, by + bh / 2, 17 * k, True, P["text"], "l")
+        for key, label in (("big_clear", "Clear waypoint"), ("big_world", "◂ Lumberland")):
             if key in L:
                 cx, cy, cw, ch = L[key]
-                cmds.append(("rect", cx, cy, cw, ch, 8 * k, BUTTON, (1, 1, 1, 0.3), 1))
-                cmds.append(("text", label, cx + cw / 2, cy + 6 * k, 12 * k, True, WHITE, "c"))
+                cmds.append(("rect", cx, cy, cw, ch, ch / 2, P["button"], P["button_edge"], 1))
+                self._text_mid(cmds, label, cx + cw / 2, cy + ch / 2, 12 * k, True, P["glyph"], "c")
         qx, qy, qr = L["big_close"]
-        cmds.append(("circle", qx, qy, qr, BUTTON, (1, 1, 1, 0.3), 1))
-        d = qr * 0.4
-        cmds.append(("line", np.array([[qx - d, qy - d], [qx + d, qy + d]]), WHITE, 2 * k))
-        cmds.append(("line", np.array([[qx - d, qy + d], [qx + d, qy - d]]), WHITE, 2 * k))
-        cmds.append(("clip", x, y, w, h, 10 * k))
+        self._button(cmds, qx, qy, qr, "x")
+        cmds.append(("clip", bx, by, bw, bh + h, R))
+        cmds.append(("clip", x, y, w, h, 0))
         if view.frame.key in MAP_BG:
-            cmds.append(("rect", x, y, w, h, 10 * k, MAP_BG[view.frame.key], None, 0))
+            cmds.append(("rect", x, y, w, h, 0, MAP_BG[view.frame.key], None, 0))
         cmds.append(("image", view.frame.key, view.visible_image_rect(), view.image_matrix(), 1.0))
         if view.frame is WORLD:                         # the maze: click it to open its own map
             r = self._maze_rect(view)
             cmds.append(("rect", r[0], r[1], r[2], r[3], 6 * k, (1.0, 0.85, 0.35, 0.10), MAZE_OUTLINE, 2 * k))
-            cmds.append(("text", "Maze \u25B8", r[0] + r[2] / 2 + 1, r[1] - 17 * k, 12 * k, True, (0, 0, 0, 0.7), "c"))
-            cmds.append(("text", "Maze \u25B8", r[0] + r[2] / 2, r[1] - 18 * k, 12 * k, True, MAZE_OUTLINE, "c"))
+            cmds.append(("text", "Maze ▸", r[0] + r[2] / 2 + 1, r[1] - 17 * k, 12 * k, True, (0, 0, 0, 0.7), "c"))
+            cmds.append(("text", "Maze ▸", r[0] + r[2] / 2, r[1] - 18 * k, 12 * k, True, MAZE_OUTLINE, "c"))
         self._route_and_markers(cmds, view, st, car, k * 1.1, False, clamp=False)
         self._labels(cmds, view, st, k)
         cmds.append(("unclip",))
-        for key, label in (("big_zin", "+"), ("big_zout", "\u2212")):
+        cmds.append(("unclip",))
+        cmds.append(("rect", bx, by, bw, bh + h, R, None, P["edge"], 1))
+        for key, glyph in (("big_zin", "+"), ("big_zout", "-")):
             zx, zy, zr = L[key]
             on = self.big_zoom < BIG_ZOOM_MAX.get(view.frame.key, 8.0) if key == "big_zin" else self.big_zoom > 1.0
-            cmds.append(("circle", zx, zy, zr, BUTTON, (1, 1, 1, 0.35 if on else 0.12), 1))
-            cmds.append(("text", label, zx, zy - 11 * k, 19 * k, True, WHITE if on else (1, 1, 1, 0.35), "c"))
+            self._button(cmds, zx, zy, zr, glyph, on)
+        self._search_box(cmds, L)
+
+    def _search_box(self, cmds, L):
+        if "big_search" not in L:
+            return
+        k = L["k"]
+        P = self.P
+        sx, sy, sw, sh = L["big_search"]
+        cmds.append(("rect", sx, sy, sw, sh, sh / 2, P["field"], P["field_focus"] if self.search_on else P["field_edge"],
+                     1.6 if self.search_on else 1))
+        # a magnifier
+        cx, cy, r = sx + 15 * k, sy + sh / 2 - 1 * k, 5 * k
+        cmds.append(("circle", cx, cy, r, None, P["dim"], 1.6 * k))
+        cmds.append(("line", np.array([[cx + r * 0.72, cy + r * 0.72], [cx + r * 1.55, cy + r * 1.55]]), P["dim"], 1.8 * k))
+        tx = sx + 28 * k
+        if self.search_text:
+            caret = self.search_on and (time.time() % 1.0) < 0.6
+            cmds.append(("textcaret", self.search_text, tx, sy + sh / 2 - 13 * k * 0.58, 13 * k, P["text"],
+                         P["field_focus"] if caret else None))
+        else:
+            if self.search_on and (time.time() % 1.0) < 0.6:
+                cmds.append(("line", np.array([[tx, sy + 7 * k], [tx, sy + sh - 7 * k]]), P["field_focus"], 1.5))
+            self._text_mid(cmds, "Search places", tx + (4 * k if self.search_on else 0), sy + sh / 2, 13 * k, False,
+                           P["dim"], "l")
+        rows = L.get("big_results") or []
+        if self.search_on and self.search_text:
+            if not rows:
+                rows_h = 28 * k
+                cmds.append(("rect", sx, sy + sh + 6 * k, max(sw, 260 * k), rows_h + 8 * k, 12 * k, P["menu"],
+                             P["edge"], 1))
+                self._text_mid(cmds, "No places match", sx + 14 * k, sy + sh + 10 * k + rows_h / 2, 13 * k, False,
+                               P["dim"], "l")
+                return
+            (x0, y0, rw, rh), _ = rows[0]
+            cmds.append(("rect", x0, y0 - 4 * k, rw, rh * len(rows) + 8 * k, 12 * k, P["menu"], P["edge"], 1))
+            for i, ((x, y, w, h), key) in enumerate(rows):
+                d = DESTINATIONS[key]
+                sel = i == self.search_sel
+                if sel:
+                    cmds.append(("rect", x + 4 * k, y, w - 8 * k, h, 9 * k, P["menu_sel"], None, 0))
+                tc = P["menu_sel_text"] if sel else P["text"]
+                self._text_mid(cmds, d["label"], x + 14 * k, y + h / 2, 13 * k, False, tc, "l")
+                cat = d.get("cat", "Maze")
+                self._text_mid(cmds, "Maze" if cat == "Maze" else cat, x + w - 14 * k, y + h / 2, 11 * k, False,
+                               tc if sel else P["dim"], "r")
 
     def _labels(self, cmds, view, st, k):
         """Place names: the main ones always, the smaller ones as you zoom in; none on top of another."""
@@ -600,35 +791,209 @@ class Hud:
             return False
         return self.zoom_big(px, py, 1.25 ** max(-4.0, min(4.0, steps)))
 
-    def press(self, px, py):
-        """Mouse down: on the big map it may become a drag (pan); otherwise it's a click."""
+    # ------------------------------------------------------------------------------------------- search
+    def matches(self, text):
+        """Destination keys whose name (or group) matches text: names starting with it first, then words starting
+        with it, then anywhere."""
+        t = text.strip().lower()
+        if not t:
+            return []
+        out = []
+        for key, d in DESTINATIONS.items():
+            if key in (WAYPOINT, "entrance"):
+                continue
+            name = d["label"].lower()
+            cat = d.get("cat", "Maze").lower()
+            if name.startswith(t):
+                rank = 0
+            elif any(w.startswith(t) for w in name.replace("(", " ").replace("-", " ").split()):
+                rank = 1
+            elif t in name:
+                rank = 2
+            elif cat.startswith(t):
+                rank = 3
+            else:
+                continue
+            out.append((rank, len(name), name, key))
+        return [k for *_, k in sorted(out)]
+
+    def set_search(self, on, refocus=True):
+        """Start / stop typing in the big map's search box. refocus=False when the keyboard already went
+        elsewhere (the player clicked back into Roblox)."""
+        on = bool(on)
+        if on == self.search_on:
+            return
+        self.search_on = on
+        self.search_text = ""
+        self.search_sel = 0
+        if self.on_focus is not None and (on or refocus):
+            try:
+                self.on_focus(on)
+            except Exception:  # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+
+    def pick(self, key):
+        """A destination picked from the search: route there and show it on its map."""
+        d = DESTINATIONS.get(key)
+        if d is None:
+            return
+        self._set_dest(key)
+        self.set_search(False)
+        fr = MAZE if d.get("cat", "Maze") == "Maze" or WORLD.key not in self.worker.images else WORLD
+        self.show_big(fr)
+        self.big_zoom = 2.5 if fr is WORLD else 1.6
+        self.big_center = np.array(d["pos"], float)[[0, 2]]
+        self._clamp_big()
+
+    def key(self, name, text=""):
+        """A key typed while the search box has the keyboard: name is "esc", "enter", "backspace", "up", "down",
+        "tab" or "" (then text is what was typed). Returns True if used."""
+        if not self.search_on:
+            return False
+        res = self.matches(self.search_text)[:8]
+        if name == "esc":
+            if self.search_text:
+                self.search_text, self.search_sel = "", 0
+            else:
+                self.set_search(False)
+        elif name == "enter":
+            if res:
+                self.pick(res[min(self.search_sel, len(res) - 1)])
+        elif name == "backspace":
+            self.search_text, self.search_sel = self.search_text[:-1], 0
+        elif name in ("up", "down", "tab"):
+            if res:
+                self.search_sel = (self.search_sel + (-1 if name == "up" else 1)) % len(res)
+        elif text:
+            t = "".join(c for c in text if c.isprintable())
+            if t and len(self.search_text) < 40:
+                self.search_text, self.search_sel = (self.search_text + t)[:40], 0
+        return True
+
+    def _set_dest(self, key):
+        (self.on_dest or self.worker.set_dest)(key)
+
+    # ------------------------------------------------------------------------------------------- mouse
+    def edge_at(self, px, py):
+        """Which inner edge of the minimap (the sides facing the middle of the screen) is at (px, py), for resizing:
+        "h" (left / right), "v" (top / bottom), "d" (the corner between them) or None."""
         L = self._layout
-        if "big" in L and _in(L["big"], px, py) and not self._on_big_button(px, py):
-            self._press = (px, py, np.array(self.big_center, float), False)
-            return True
+        if "big" in L or "group" not in L:
+            return None
+        gx, gy, gw, gh = L["group"]
+        c = L.get("corner", "tr")
+        ex = gx + gw if c[1] == "l" else gx
+        ey = gy + gh if c[0] == "t" else gy
+        B = 8
+        near_x = abs(px - ex) <= B and gy - B <= py <= gy + gh + B
+        near_y = abs(py - ey) <= B and gx - B <= px <= gx + gw + B
+        if near_x and near_y:
+            return "d"
+        return "h" if near_x else "v" if near_y else None
+
+    def cursor(self, px, py):
+        """The pointer to show over (px, py): "h" / "v" / "d" on a resize edge ("d" with the corner's slant:
+        "d1" top-left to bottom-right, "d2" the other way), else None."""
+        e = self.edge_at(px, py)
+        if e == "d":
+            c = self._layout.get("corner", "tr")
+            return "d1" if c in ("tl", "br") else "d2"
+        return e
+
+    def _corner_at(self, cx, cy, W, H):
+        return ("t" if cy < H / 2 else "b") + ("l" if cx < W / 2 else "r")
+
+    def press(self, px, py):
+        """Mouse down: on the big map it may become a pan, on the minimap a move or (at its inner edges) a resize;
+        anything else is a click."""
+        L = self._layout
         self._press = None
+        if "big" in L:
+            if self.search_on and not self._in_search(px, py):
+                self.set_search(False)
+            if _in(L["big"], px, py) and not self._on_big_button(px, py) and not self._in_search(px, py):
+                self._press = {"kind": "pan", "x": px, "y": py, "c": np.array(self.big_center, float), "moved": False}
+                return True
+            return self.click(px, py)
+        for key in ("zoom_in", "zoom_out"):
+            if key in L:
+                bx, by, br = L[key]
+                if math.hypot(px - bx, py - by) <= br + 4:
+                    return self.click(px, py)
+        e = self.edge_at(px, py)
+        if e:
+            self._press = {"kind": "resize", "edge": e, "x": px, "y": py, "size": self.size(), "group": L["group"],
+                           "corner": L.get("corner", "tr")}
+            self._live_size = self.size()
+            return True
+        if "group" in L and _in(L["group"], px, py):
+            self._press = {"kind": "move", "x": px, "y": py, "moved": False}
+            return True
         return self.click(px, py)
 
     def drag(self, px, py):
         pr = self._press
-        if pr is None or "big" not in self._layout:
+        if pr is None:
             return False
-        x0, y0, c0, dragging = pr
-        if not dragging and math.hypot(px - x0, py - y0) < 5:
-            return True
-        view = self._big_view(self._layout)
-        self.big_center = c0 - np.array([px - x0, py - y0]) / view.k
-        self._clamp_big(None)
-        self._press = (x0, y0, c0, True)
+        kind = pr["kind"]
+        if kind in ("pan", "move") and not pr["moved"]:
+            if math.hypot(px - pr["x"], py - pr["y"]) < 6:
+                return True
+            pr["moved"] = True
+        if kind == "pan":
+            if "big" not in self._layout:
+                return False
+            view = self._big_view(self._layout)
+            self.big_center = pr["c"] - np.array([px - pr["x"], py - pr["y"]]) / view.k
+            self._clamp_big(None)
+        elif kind == "move":
+            self._slide = None
+            self._drag = (px - pr["x"], py - pr["y"])
+        elif kind == "resize":
+            gx, gy, gw, gh = pr["group"]
+            c = pr["corner"]
+            ax = gx if c[1] == "l" else gx + gw            # the corner it's anchored to stays put
+            ay = gy if c[0] == "t" else gy + gh
+            fx = abs(px - ax) / max(gw, 1.0)
+            fy = abs(py - ay) / max(gh, 1.0)
+            f = fx if pr["edge"] == "h" else fy if pr["edge"] == "v" else max(fx, fy)
+            self._live_size = min(SIZE_MAX, max(SIZE_MIN, pr["size"] * f))
         return True
 
     def release(self, px, py):
         pr, self._press = self._press, None
         if pr is None:
             return False
-        if not pr[3]:
-            return self.click(pr[0], pr[1])          # didn't move: a click where it was pressed
+        kind = pr["kind"]
+        if kind == "resize":
+            size, self._live_size = self._live_size, None
+            if size is not None:
+                self.settings["hud_size"] = round(float(size), 3)
+            return True
+        if not pr["moved"]:
+            self._drag = None
+            return self.click(pr["x"], pr["y"])          # didn't move: a click where it was pressed
+        if kind == "move":
+            # let go: it goes to the nearest corner, gliding there from where it was dropped
+            W, H, st = self._last
+            L = self._layout
+            gx, gy, gw, gh = L.get("group", (0, 0, 0, 0))
+            self._drag = None
+            tgt = self._corner_at(gx + gw / 2, gy + gh / 2, W, H)
+            if tgt != self.corner():
+                self.settings["hud_corner"] = tgt
+            k0 = min(1.5, max(0.8, W / 1280.0))
+            G = self._mini_layout(W, H, st, tgt, self.size(), k0).get("group")
+            if G:
+                self._slide = (gx - G[0], gy - G[1], time.time())
         return True
+
+    def _in_search(self, px, py):
+        L = self._layout
+        if "big_search" in L and _in(L["big_search"], px, py):
+            return True
+        return any(_in(r, px, py) for r, _ in L.get("big_results") or [])
 
     def _on_big_button(self, px, py):
         L = self._layout
@@ -645,6 +1010,15 @@ class Hud:
         if not L:
             return False
         if "big" in L:
+            for r, key in L.get("big_results") or []:
+                if _in(r, px, py):
+                    self.pick(key)
+                    return True
+            if "big_search" in L and _in(L["big_search"], px, py):
+                self.set_search(True)
+                return True
+            if self.search_on:
+                self.set_search(False)
             qx, qy, qr = L["big_close"]
             if math.hypot(px - qx, py - qy) <= qr + 4:
                 self.big_open = False
@@ -667,7 +1041,7 @@ class Hud:
                         continue
                     p = view.to_screen(np.array(dd["pos"])[[0, 2]])[0]
                     if math.hypot(px - p[0], py - p[1]) <= 12 * L["k"]:
-                        self.worker.set_dest(key)
+                        self._set_dest(key)
                         return True
                 if view.frame is WORLD and _in(self._maze_rect(view), px, py):
                     self.show_big(MAZE)
@@ -681,8 +1055,9 @@ class Hud:
             if key in L:
                 bx, by, br = L[key]
                 if math.hypot(px - bx, py - by) <= br + 4:
-                    z = self.settings["map_zoom"] + (-1 if key == "zoom_in" else 1)
-                    self.settings["map_zoom"] = max(0, min(len(ZOOMS) - 1, z))
+                    levels, i = self.zoom_index(self.frame())
+                    i = max(0, min(len(levels) - 1, i + (-1 if key == "zoom_in" else 1)))
+                    self.settings["minimap_zoom"] = int(levels[i])
                     return True
         if "map" in L and _in(L["map"], px, py):
             self.big_open = True

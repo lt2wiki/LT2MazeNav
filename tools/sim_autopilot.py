@@ -14,7 +14,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lt2nav.autopilot import Autopilot, PERIOD  # noqa: E402
 from lt2nav.router import Router  # noqa: E402
-from lt2nav.vehcam import VehicleCam  # noqa: E402
+from lt2nav.vehcam import Camera  # noqa: E402
 from lt2nav.engine import NavEngine  # noqa: E402
 from lt2nav.stabilize import OneEuro, RouteAnchor  # noqa: E402
 from lt2nav.world import ENTRANCE, DESTINATIONS  # noqa: E402
@@ -48,7 +48,7 @@ class FakeEngine:
         self.anchor = RouteAnchor(router)
         self.heading = OneEuro(min_cutoff=2.0, beta=0.3, angle=True)
         self._hist, self.vel, self.still = [], np.zeros(3), True
-        self.vcam = VehicleCam()
+        self.vcam = Camera()
 
 
 def nearest_clear(p):
@@ -112,7 +112,7 @@ def trial(start, door, dest, accel=1.0):
             ox += rng.normal(0, a.noise); oz += rng.normal(0, a.noise)
             car = np.round(np.array([ox, oy + 3.0, oz]), 2)          # the panel's two decimals
             eng._motion(car, t)
-            eng.vcam.update(car, t, thr=ap.throttle)
+            eng.vcam.update(car, t, keys={"thr": ap.throttle, "steer": 0.0, "strafe": 0.0, "turn": 0.0})
             route = eng.anchor.update(car, door, dest)
             seg = np.linalg.norm(np.diff(eng.anchor.full, axis=0), axis=1) if eng.anchor.full is not None else None
             rem = float(seg[eng.anchor.idx:].sum()) if seg is not None else None

@@ -3,7 +3,7 @@
 numpy==2.5.5
 scipy==1.18.1
 mss==10.2.0
-PySide6-Essentials==6.12.1 ; sys_platform != "darwin"
+PySide6-Essentials==6.12.1
 python-xlib==0.33 ; sys_platform == "linux"
 pyobjc-core==13.1 ; sys_platform == "darwin"
 pyobjc-framework-Cocoa==13.1 ; sys_platform == "darwin"

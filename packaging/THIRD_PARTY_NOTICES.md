@@ -1,6 +1,6 @@
-# Third-party software in the LT2 Maze Nav builds
+# Third-party software in the LT2 Toolkit builds
 
-LT2 Maze Nav itself is under the MIT license (LICENSE). The packaged apps also contain these libraries, each under
+LT2 Toolkit itself is under the MIT license (LICENSE). The packaged apps also contain these libraries, each under
 its own license; the full license texts are at the links below.
 
 | Component | License | Source |
@@ -10,7 +10,7 @@ its own license; the full license texts are at the links below.
 | SciPy | BSD-3-Clause | https://scipy.org/ |
 | mss | MIT | https://github.com/BoboTiG/python-mss |
 | windows-capture (Windows) | MIT | https://github.com/NiiightmareXD/windows-capture |
-| Qt 6 / PySide6 (Windows, Linux) | LGPL-3.0 | https://www.qt.io/ , https://code.qt.io/ |
+| Qt 6 / PySide6 | LGPL-3.0 | https://www.qt.io/ , https://code.qt.io/ |
 | python-xlib (Linux) | LGPL-2.1 | https://github.com/python-xlib/python-xlib |
 | PyObjC (macOS) | MIT | https://github.com/ronaldoussoren/pyobjc |
 

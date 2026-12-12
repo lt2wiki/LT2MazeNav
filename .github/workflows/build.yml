@@ -45,7 +45,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-dev.${GITHUB_RUN_NUMBER}"; fi
           echo "LT2_VERSION=$v" >> "$GITHUB_ENV"
-          echo "ARCHIVE=LT2MazeNav-$v-${{ matrix.target }}" >> "$GITHUB_ENV"
+          echo "ARCHIVE=LT2Toolkit-$v-${{ matrix.target }}" >> "$GITHUB_ENV"
 
       - name: Linux libraries for Qt
         if: runner.os == 'Linux'
@@ -61,25 +61,32 @@ jobs:
       - name: Self-test from source
         env:
           QT_QPA_PLATFORM: offscreen
-          LT2_SELFTEST_QT: ${{ runner.os != 'macOS' && '1' || '0' }}   # the Mac app is Cocoa, no Qt
-        run: python -m lt2nav --selftest
+        run: python -m lt2toolkit --selftest
 
       - name: Build
-        run: pyinstaller --noconfirm --log-level WARN packaging/lt2nav.spec
+        run: pyinstaller --noconfirm --log-level WARN packaging/lt2toolkit.spec
+
+      - name: Every bundled library finds what it links (Linux; the build leaves unused ones out)
+        if: runner.os == 'Linux'
+        run: |
+          cd dist/LT2Toolkit/_internal
+          missing=$(find . -type f \( -name "*.so" -o -name "*.so.*" \) -print0 \
+            | xargs -0 -n1 sh -c 'LD_LIBRARY_PATH="$PWD:$PWD/PySide6/Qt/lib" ldd "$0" 2>/dev/null | grep "not found" | sed "s|^|$0: |"')
+          if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+          du -sh . && du -sk * | sort -rn | head -15
 
       - name: Self-test the build
         env:
           QT_QPA_PLATFORM: ${{ runner.os == 'Windows' && 'windows' || 'offscreen' }}   # Windows: real windows, for the capture test
           LT2_SELFTEST_WGC: "1"
-          LT2_SELFTEST_QT: ${{ runner.os != 'macOS' && '1' || '0' }}   # the Mac app is Cocoa, no Qt
         run: |
           case "$RUNNER_OS" in
-            macOS)   exe="dist/LT2 Maze Nav.app/Contents/MacOS/LT2MazeNav" ;;
-            Windows) exe="dist/LT2MazeNav/LT2MazeNav.exe" ;;
-            *)       exe="dist/LT2MazeNav/LT2MazeNav" ;;
+            macOS)   exe="dist/LT2 Toolkit.app/Contents/MacOS/LT2Toolkit" ;;
+            Windows) exe="dist/LT2Toolkit/LT2Toolkit.exe" ;;
+            *)       exe="dist/LT2Toolkit/LT2Toolkit" ;;
           esac
           set +e; "$exe" --selftest; rc=$?; set -e
-          log="$LT2_USER_DIR/logs/lt2nav.log"      # where a windowed build writes when it has no console
+          log="$LT2_USER_DIR/logs/lt2toolkit.log"      # where a windowed build writes when it has no console
           if [[ -f "$log" ]]; then cat "$log"; fi
           exit $rc
 
@@ -88,10 +95,10 @@ jobs:
           mkdir -p out
           case "$RUNNER_OS" in
             macOS)       # compressed disk image (LZMA), with an Applications shortcut to drag the app onto
-              mkdir dmg && cp -R "dist/LT2 Maze Nav.app" dmg/ && ln -s /Applications dmg/Applications
-              hdiutil create -volname "LT2 Maze Nav" -srcfolder dmg -format ULMO -ov "out/$ARCHIVE.dmg" ;;
-            Windows) (cd dist && 7z a -tzip -mm=Deflate -mx=9 -mpass=15 "../out/$ARCHIVE.zip" LT2MazeNav >/dev/null) ;;
-            *)       tar -C dist -cf - LT2MazeNav | xz -9e -T0 > "out/$ARCHIVE.tar.xz" ;;
+              mkdir dmg && cp -R "dist/LT2 Toolkit.app" dmg/ && ln -s /Applications dmg/Applications
+              hdiutil create -volname "LT2 Toolkit" -srcfolder dmg -format ULMO -ov "out/$ARCHIVE.dmg" ;;
+            Windows) (cd dist && 7z a -tzip -mm=Deflate -mx=9 -mpass=15 "../out/$ARCHIVE.zip" LT2Toolkit >/dev/null) ;;
+            *)       tar -C dist -cf - LT2Toolkit | xz -9e -T0 > "out/$ARCHIVE.tar.xz" ;;
           esac
           cd out && for f in *; do sha256sum "$f" > "$f.sha256" 2>/dev/null || shasum -a 256 "$f" > "$f.sha256"; done
           ls -la

@@ -136,7 +136,7 @@ class StatsPanel:
     def locate(self, bgr, scales=None, template=None, accept=0.75, need=0.5, refine=True):
         """Find the label in a capture of (part of) the game window. scale = canonical px per capture px; the
         scales are tried in turn until one matches clearly. Returns (x0, y0, scale) in capture pixels, or None."""
-        from scipy.signal import fftconvolve
+        from .imgops import correlate_valid
         if scales is None:
             scales = self.scales_for(bgr)
         if not len(scales):
@@ -164,7 +164,7 @@ class StatsPanel:
             if m.shape[0] < h or m.shape[1] < w or T.sum() < 20:
                 continue
             # score = ink where the template has ink, minus ink where it has none, over the template's ink
-            pos = fftconvolve(m, T[::-1, ::-1], mode="valid")
+            pos = correlate_valid(m, T)
             c = np.pad(m.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
             box = c[h:, w:] - c[:-h, w:] - c[h:, :-w] + c[:-h, :-w]       # all ink under the template
             sc = (2 * pos - box) / T.sum()
@@ -192,9 +192,9 @@ class StatsPanel:
 
     def _ncc(self, g, T):
         """Normalised cross-correlation of zero-mean template T over grey image g ('valid' positions)."""
-        from scipy.signal import fftconvolve
+        from .imgops import correlate_valid
         h, w = T.shape
-        num = fftconvolve(g, T[::-1, ::-1], mode="valid")
+        num = correlate_valid(g, T)
         c1 = np.pad(g.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
         c2 = np.pad((g * g).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
         s1 = c1[h:, w:] - c1[:-h, w:] - c1[h:, :-w] + c1[:-h, :-w]
