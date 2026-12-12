@@ -78,8 +78,11 @@ class Worker(threading.Thread):
         self.panel = PanelFeed()        # exact position from Roblox's debug stats panel, when it is open
         self.auto_panel = True          # open the panel (Shift+F3) when it isn't showing
         self.zoom = "normal"            # camera distance setting (vehcam.ZOOMS)
+        self.sensitivity = 1.0          # Roblox's Camera Sensitivity setting
         self._panel_wait = None         # since when the coordinates have been missing while in game
         self._panel_state = None        # None | "trying" | "gave_up"
+        self._panel_note = ""           # why the stats can't be opened, shown as the status message
+        self._access_asked = False
         self._panel_gave_up = 0.0
         self._panel_opens = self._panel_pages = 0
         self.keysampler = backend.KeySampler()
@@ -174,6 +177,7 @@ class Worker(threading.Thread):
             from .directions import Directions
             from .worldmap import image_bytes
             self.engine = NavEngine(dest=self.dest, door_override=self.door, zoom=self.zoom)
+            self.engine.set_sensitivity(self.sensitivity)
             self.images["map"] = png_bytes(base_map(self.engine.router))
             self.images["world"] = image_bytes()
             self.directions = Directions(self.engine.router, self.engine.nav)
@@ -188,6 +192,7 @@ class Worker(threading.Thread):
         self._cap = None            # ("ok", (window, image, capture time)) | ("nowin", None) | ("notgame", None)
         self._cap_n = 0
         self._cap_ev = threading.Event()
+        self.background = False         # Roblox isn't the front app: capture waits
         threading.Thread(target=self.capture_loop, daemon=True).start()
         nmini, seen = 0, -1
         self.t_tick = time.time()
@@ -223,7 +228,8 @@ class Worker(threading.Thread):
         dumped = False
         while True:
             time.sleep(1.0)
-            stuck = time.time() - self.t_tick > 5.0 and not self.paused and self._cap is not None
+            stuck = (time.time() - self.t_tick > 5.0 and not self.paused and not self.background
+                     and self._cap is not None)
             if stuck and not dumped:
                 with open(LOGS / "stall.txt", "a") as f:
                     f.write(f"\n=== {time.time():.3f} no tick for {time.time() - self.t_tick:.1f} s, capture "
@@ -244,6 +250,14 @@ class Worker(threading.Thread):
                 if self.paused:
                     time.sleep(0.1)
                     continue
+                # Roblox not in front: nothing is drawn over it, so don't read it. (On macOS each grab and window
+                # lookup also waits for this app's own pending window drawing, which made resizing the app's window
+                # stutter.) Roblox is looked up and read again as soon as it's back in front.
+                if not self.be.frontmost(None):
+                    self.background = True
+                    time.sleep(0.1)
+                    continue
+                self.background = False
                 w = self.be.find_roblox()
                 self.win = w
                 if w is None:
@@ -288,7 +302,7 @@ class Worker(threading.Thread):
             return
         if kind == "nocap":
             if self.be.NAME == "macOS" and not self.be.capture_allowed():
-                self.message = ("Allow Screen Recording for LT2 Maze Nav in System Settings > Privacy & Security, "
+                self.message = ("Allow Screen Recording for LT2 Toolkit in System Settings > Privacy & Security, "
                                 "then quit and reopen it")
             else:
                 self.message = "Can't capture the Roblox window"
@@ -321,18 +335,23 @@ class Worker(threading.Thread):
         self.autopilot.control(st, self.engine, t_cap)
         st["frame_wh"] = (frame.shape[1], frame.shape[0])
         st["scale"] = (cw / frame.shape[1], ch / frame.shape[0])
-        self.message = ""
+        self.message = self._panel_note
         if self.debug:
             e = self.engine
             vc = e.vcam
             rec = {"t": round(t_cap, 3), "fix": None if fix is None else [round(float(v), 2) for v in fix],
                    "heading": None if e.heading.x is None else round(float(e.heading.x), 3),
                    "cam": None if vc.yaw is None else [round(vc.yaw, 3), round(vc.pitch_p, 3), vc.zoom,
-                                                         bool(vc.reversing)],
+                                                         bool(vc.reversing), vc.mode],
                    "showing": st.get("showing"), "status": st.get("status", ""),
                    "door": st.get("door"), "rem": st.get("remaining"),
                    "ap": self.autopilot.status if self.autopilot.enabled else "",
-                   "keys": [round(keys["thr"], 3), round(keys["steer"], 3), round(keys["t"], 3)]}
+                   "keys": [round(keys["thr"], 3), round(keys["steer"], 3), round(keys["t"], 3)],
+                   # on foot: A / D, arrow turn, right-button drag (points), and the on-foot camera's estimate
+                   "k2": [round(keys.get("strafe", 0.0), 3), round(keys.get("turn", 0.0), 3), keys.get("mdx", 0.0),
+                          keys.get("mdy", 0.0)],
+                   "foot": None if vc.foot.yaw is None else [round(vc.foot.yaw, 4), round(vc.foot.pitch, 4),
+                                                             vc.foot.gain]}
             self._log.write(json.dumps(rec) + "\n"); self._log.flush()
             if nmini % SAVE_EVERY == 0:
                 save_frame(LOGS / "live_frames" / str(int(t_cap * 1000)), frame)
@@ -368,6 +387,7 @@ class Worker(threading.Thread):
         the next. Only while Roblox is the frontmost app (keys go to whatever is) and never while the autopilot drives.
         Whenever the coordinates go missing (closed, a respawn, a rejoin) they are brought back after a few seconds;
         the Display menu toggle turns this off. After a failed attempt it tries again a minute later."""
+        self._panel_note = ""
         if self.panel.visible(t):
             if self._panel_state == "trying":
                 print("stats panel: coordinates showing", flush=True)
@@ -379,8 +399,17 @@ class Worker(threading.Thread):
             self._panel_opens = self._panel_pages = 0
         if self._panel_state == "gave_up" or not self.auto_panel or self.autopilot.enabled:
             return
-        if not self.be.frontmost(self.win) or not self.be.post_access_ok():
+        if not self.be.frontmost(self.win):
             self._panel_wait = None
+            return
+        if not self.be.post_access_ok(prompt=not self._access_asked):
+            # pressing the keys needs Accessibility (macOS); ask once, then say so instead of silently doing nothing
+            self._access_asked = True
+            self._panel_wait = None
+            self._panel_note = ("Allow Accessibility for LT2 Toolkit in System Settings > Privacy & Security "
+                                "so it can open the debug stats (Shift+F3), or open them yourself"
+                                if self.be.NAME == "macOS" else
+                                "Can't press keys in this session: open the debug stats yourself (Shift+F3)")
             return
         if self._panel_wait is None:
             self._panel_wait = t
@@ -472,6 +501,11 @@ class Worker(threading.Thread):
         sp = float(np.hypot(e.vel[0], e.vel[2])) if e else 0.0
         rev = " · reversing" if e and e.vcam.reversing else ""
         return f"{getattr(self, 'rate', 0):.1f} updates/s · speed {sp:.0f} st/s{rev}"
+
+    def set_sensitivity(self, v):
+        self.sensitivity = float(v)
+        if self.engine is not None:
+            self.engine.set_sensitivity(v)
 
     def set_zoom(self, zoom):
         self.zoom = zoom

@@ -161,3 +161,180 @@ class VehicleCam:
             if math.isfinite(hit):
                 d = max(1.0, min(d, hit - 0.8))
         return yaw, pitch, focus + back * d
+
+
+# ---------------------------------------------------------------------- on foot
+# On foot Roblox uses its standard (Classic) camera, not the vehicle one: it stays where the player put it, and W A S D
+# move the character relative to it (W away from the camera, A to its left...); the left / right arrow keys turn it.
+# So the camera's heading is the direction of travel minus the direction of the keys held, not the direction of travel.
+FOOT_PITCH = math.radians(20)        # looking down at the character (the player can change it: not visible to us)
+FOOT_FOCUS = np.array([0.0, 1.5, 0.0])   # the camera looks at the head, 1.5 studs above the root
+FOOT_TURN = math.radians(120)        # rad/s the left / right arrow keys turn the camera
+MOUSE_TURN = math.radians(0.36)      # rad per point of right-button drag at Camera Sensitivity 1 (measured in the
+                                     # game: 180 points turned it 64.8 degrees, whatever the drag speed)...
+MOUSE_TILT = 0.77                    # ...and up / down a little slower; times the sensitivity (FootCam.gain)
+PITCH_RANGE = (math.radians(0), math.radians(75))     # looking down at the character, as far as we follow it
+KEYS_STEADY = WINDOW + 0.08          # s the keys must stay the same before the travel direction tells the camera heading
+WALK_SPEED = 16.0                    # studs/s: a character reaches it at once, a car takes a while
+CAR_SPEED = 21.0                     # studs/s across the ground: faster than anyone walks -> in a car
+PULL_AWAY = 0.6                      # s from setting off to walking speed that only a character manages
+
+
+def _keys_dir(keys):
+    """Movement keys as (forward, right) in {-1, 0, 1}, or None if they aren't cleanly held / released this frame."""
+    out = []
+    for v in (keys.get("thr", 0.0), keys.get("strafe", 0.0)):
+        r = round(v)
+        if abs(v - r) > 0.15:
+            return None
+        out.append(int(r))
+    return tuple(out)
+
+
+class FootCam:
+    """Roblox's Classic camera following a character on foot: heading from the travel direction and the keys."""
+
+    def __init__(self, zoom=ZOOMS["normal"], cast=None):
+        self.zoom = zoom
+        self.cast = cast
+        self.reset()
+
+    def reset(self):
+        self.hist = []
+        self.yaw = None
+        self.yaw_rate = 0.0
+        self.t = None
+        self.keys = None                     # (forward, right) held now
+        self.t_keys = None                   # since when
+        self.pitch = FOOT_PITCH              # looking down this much
+        self.gain = getattr(self, "gain", 1.0)   # Roblox's Camera Sensitivity setting (the player enters it)
+
+    @property
+    def ready(self):
+        return self.yaw is not None
+
+    def update(self, fix, t, keys=None):
+        fix = np.asarray(fix, float)
+        self.hist.append((t, fix))
+        while len(self.hist) > 2 and t - self.hist[0][0] > 1.0:
+            self.hist.pop(0)
+        dt = 0.0 if self.t is None else max(0.0, min(t - self.t, 0.5))
+        self.t = t
+        prev = self.yaw
+        if keys is not None and self.yaw is not None and dt > 0:
+            turn = keys.get("turn", 0.0) * FOOT_TURN * dt
+            mx = keys.get("mdx", 0.0) * MOUSE_TURN
+            my = keys.get("mdy", 0.0) * MOUSE_TURN * MOUSE_TILT
+            # right arrow / dragging right turn the camera right (yaw down); dragging down tilts it down
+            self.yaw = _wrap(self.yaw - turn - self.gain * mx)
+            self.pitch = min(max(self.pitch + self.gain * my, PITCH_RANGE[0]), PITCH_RANGE[1])
+        kd = _keys_dir(keys) if keys is not None else None
+        if kd != self.keys:
+            self.keys, self.t_keys = kd, t
+        old = [(tt, p) for tt, p in self.hist if t - tt >= WINDOW]
+        if old:
+            t0, p0 = old[-1]
+            v = (fix - p0) / max(t - t0, 1e-3)
+            if math.hypot(v[0], v[2]) >= MIN_SPEED:
+                move = math.atan2(-v[0], -v[2])
+                if keys is None:
+                    new = move                       # no key information: assume walking forward
+                elif kd is not None and kd != (0, 0) and t - self.t_keys >= KEYS_STEADY:
+                    new = _wrap(move + math.atan2(kd[1], kd[0]))
+                else:
+                    new = None                       # keys changing (or released: coasting): travel says nothing
+                if new is not None:
+                    if self.yaw is None or abs(_wrap(new - self.yaw)) > math.radians(60):
+                        self.yaw = new               # first estimate, or the camera was dragged round: take it
+                    else:
+                        self.yaw = _wrap(self.yaw + 0.5 * _wrap(new - self.yaw))
+        if prev is not None and self.yaw is not None and dt > 0:
+            self.yaw_rate = 0.6 * self.yaw_rate + 0.4 * _wrap(self.yaw - prev) / dt
+        else:
+            self.yaw_rate = 0.0
+
+    def pose(self, fix):
+        focus = np.asarray(fix, float) + FOOT_FOCUS
+        pitch = -self.pitch
+        R = R_from_yaw_pitch(self.yaw, pitch)
+        back = R[:, 2]
+        d = self.zoom
+        if self.cast is not None:
+            hit = float(self.cast(focus, back[None], max_d=d + 2.0)[0])
+            if math.isfinite(hit):
+                d = max(1.0, min(d, hit - 0.8))
+        return self.yaw, pitch, focus + back * d
+
+
+class Camera:
+    """Which camera the player sees, on foot (FootCam) or driving (VehicleCam), told apart by speed: a character is
+    at walking speed almost at once after setting off (and can walk sideways), a car goes faster than anyone walks.
+    Both are kept up to date; the vehicle one also gives the car's heading for the autopilot."""
+
+    def __init__(self, zoom=ZOOMS["normal"], cast=None):
+        self.car = VehicleCam(zoom, cast)
+        self.foot = FootCam(zoom, cast)
+        self.reset()
+
+    def reset(self):
+        self.car.reset()
+        self.foot.reset()
+        self.mode = "foot"                   # players spawn on foot
+        self.hist = []
+        self.t_go = None                     # when it set off (from standing)
+        self.t = None
+
+    @property
+    def zoom(self):
+        return self.car.zoom
+
+    @zoom.setter
+    def zoom(self, z):
+        self.car.zoom = self.foot.zoom = z
+
+    @property
+    def cam(self):
+        return self.foot if self.mode == "foot" else self.car
+
+    # the active camera's state, as the engine reads it
+    ready = property(lambda self: self.cam.ready)
+    yaw = property(lambda self: self.cam.yaw)
+    yaw_rate = property(lambda self: self.cam.yaw_rate)
+    reversing = property(lambda self: self.mode == "car" and self.car.reversing)
+    pitch_p = property(lambda self: self.car.pitch_p if self.mode == "car" else 0.0)
+
+    def update(self, fix, t, keys=None):
+        thr = None if not keys else keys.get("thr")
+        self.car.update(fix, t, thr=thr)
+        self.foot.update(fix, t, keys=keys or None)
+        self._mode(np.asarray(fix, float), t, keys)
+
+    def _mode(self, fix, t, keys):
+        self.hist.append((t, fix))
+        while len(self.hist) > 2 and t - self.hist[0][0] > 1.0:
+            self.hist.pop(0)
+        old = [(tt, p) for tt, p in self.hist if t - tt >= WINDOW]
+        if not old:
+            return
+        t0, p0 = old[-1]
+        v = (fix - p0) / max(t - t0, 1e-3)
+        sp = float(math.hypot(v[0], v[2]))
+        if sp < STOP_SPEED:
+            self.t_go = None
+            return
+        if sp > CAR_SPEED and v[1] > -20:                   # (falling off a cliff on foot can't do this sideways)
+            self.mode = "car"
+            return
+        if self.t_go is None:
+            self.t_go = t
+            # set off with only A / D held: a car doesn't move sideways
+            kd = _keys_dir(keys) if keys else None
+            if kd is not None and kd[0] == 0 and kd[1] != 0 and abs(keys.get("steer", 0.0)) > 0.5:
+                self.mode = "foot"
+        if t - self.t_go <= PULL_AWAY + WINDOW and sp >= 0.75 * WALK_SPEED:
+            self.mode = "foot"
+        # (a car pulling away slowly keeps the mode it had until it passes CAR_SPEED; not "slow -> car": walking
+        # into a wall or up a slope is slow too)
+
+    def pose(self, fix):
+        return self.cam.pose(fix)

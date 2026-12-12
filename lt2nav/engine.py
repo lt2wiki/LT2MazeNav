@@ -8,7 +8,9 @@ the panel is up.
 
 Camera: the AR arrows also need where the camera looks. Lumber Tycoon 2 uses Roblox's standard vehicle camera, which
 sits behind the car at a fixed pitch and follows its heading, so lt2nav/vehcam.py works it out from the car's motion
-(plus a zoom setting); walls pull it in like Roblox's does. No image analysis.
+(plus a zoom setting); walls pull it in like Roblox's does. On foot it's Roblox's Classic camera, which W A S D move
+the character relative to: its heading is the direction of travel less the direction of the keys held. No image
+analysis.
 """
 import datetime
 import math
@@ -57,9 +59,10 @@ class NavEngine:
         self.heading = OneEuro(min_cutoff=2.0, beta=0.3, angle=True)     # the car's travel heading
         self.pose_smoother = PoseSmoother()
         self._los = {}
-        from .vehcam import VehicleCam, ZOOMS
+        from .vehcam import Camera, ZOOMS
         self.model = self._make_model() if camera else None      # 3D map: walls pull the camera in
-        self.vcam = VehicleCam(ZOOMS.get(zoom, ZOOMS["normal"]), cast=self.model.cast if self.model else None)
+        # Roblox's camera: the vehicle one while driving, the Classic one on foot
+        self.vcam = Camera(ZOOMS.get(zoom, ZOOMS["normal"]), cast=self.model.cast if self.model else None)
         self._hist = []              # recent (t, fix)
         self.fix = None              # last position
         self.vel = np.zeros(3)       # studs/s, from the last positions
@@ -74,6 +77,10 @@ class NavEngine:
         parts = json.loads((ROOT / "data" / "world_parts.json").read_text())
         return MazeModel(parts=parts, include_blockades=True, open_door=door_state(), skip_tops={"Ferry"},
                          min_size=1.0)
+
+    def set_sensitivity(self, v):
+        """Roblox's Camera Sensitivity setting: how far a mouse drag turns the camera on foot."""
+        self.vcam.foot.gain = float(v)
 
     def set_zoom(self, zoom):
         from .vehcam import ZOOMS
@@ -223,8 +230,8 @@ class NavEngine:
         self._last_fix_t = t
         st["inside"] = 1.0 if self.in_cave() else 0.0
 
-        # camera: Roblox's vehicle camera, from the car's motion
-        self.vcam.update(fix, t, thr=None if not keys else keys.get("thr"))
+        # camera: Roblox's vehicle camera from the car's motion, or on foot its Classic camera from the motion and keys
+        self.vcam.update(fix, t, keys=keys)
         ok = self.vcam.ready
         st["confidence"] = 1.0 if ok else 0.0
         showing = self.show(ok)
@@ -245,8 +252,10 @@ class NavEngine:
                 self.arrived = False
         if self.arrived:
             st["status"], st["arrived"] = f"Arrived: {st['dest_label']}", True
-        if showing:
+        if showing and ok:
             self.draw = self._snapshot(fix, t)
+        # (still showing for a few frames after the camera lost its heading: the last pose)
+        if showing and self.draw is not None:
             st["render"] = {"route": route, "snap": self.draw, "t": t}
             st["shapes"], st["pin"] = self.render_shapes(st["render"], t, W, H)
         else:
@@ -334,7 +343,7 @@ class NavEngine:
 
     def car_heading(self):
         """(yaw, yaw rate) the car faces (from its motion; held while it stands still), or None."""
-        vc = self.vcam
+        vc = self.vcam.car
         return None if vc.yaw is None else (float(vc.yaw), float(vc.yaw_rate))
 
     def car_pose(self, now=None):

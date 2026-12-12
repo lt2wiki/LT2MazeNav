@@ -1,5 +1,6 @@
-AR navigation and a sat-nav style map for Lumber Tycoon 2: all of Lumberland on the roads, and the Tropics cave
-maze, with an optional autopilot.
+**LT2 Toolkit** (formerly LT2 Maze Nav): tools for Lumber Tycoon 2 in one app. Its first feature, **GPS**, gives AR
+navigation and a sat-nav style map: all of Lumberland on the roads, and the Tropics cave maze, with an optional
+autopilot.
 
 > [!WARNING]
 > **Early release, not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
@@ -9,6 +10,41 @@ maze, with an optional autopilot.
 >
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
+
+## What's new in 0.6
+
+- **LT2 Maze Nav is now LT2 Toolkit**: a proper window with a tab for each feature across the top, built so more
+  tools for the game can be added as tabs. The window resizes freely: the tabs share its width (icons only when
+  it's narrow), and the pages go to two columns when it's wide.
+- **GPS tab** (what the menu used to do, and more): a switch that turns the whole GPS on or off, where you are and
+  where you're going, the next turn, Open map, Autopilot, and the display options.
+- **Themes**, in Settings: Frutiger day, Frutiger night, GPS (the dark look of the map) and, on macOS, Liquid Glass.
+  The map, minimap and turn-by-turn box over Roblox change with the app.
+- **Search the big map**: type in the box next to "Lumberland" or "Maze" to find any place and go there.
+- **Move and resize the minimap** like a picture-in-picture video: drag it and it snaps to the nearest corner; drag
+  its inner edges to resize it (the turn-by-turn box scales with it).
+- **Arrows that work on foot.** The arrows used to assume you were always driving, so walking diagonally or turning
+  the camera sent them the wrong way. On foot they now follow Roblox's normal camera: the keys you walk with, the
+  left / right arrow keys and, on macOS, dragging with the right mouse button (set **Camera sensitivity** in the GPS
+  tab to the same number as in Roblox's settings).
+- If the app can't open Roblox's debug stats because macOS hasn't given it Accessibility permission, it now says so
+  instead of silently doing nothing.
+- The app's window no longer stutters while you resize it on macOS (the GPS stops reading the screen while Roblox
+  isn't the front app).
+- Minimap zoom goes in even steps, without the jump from the whole map to close up. The big map fills its panel
+  with no border, and its buttons line up under the close button.
+- **Settings tab**, with **updates from inside the app**: it checks GitHub for a new version when it starts
+  (you can turn that off) and **Update and restart** downloads it, checks it against the release's checksums and
+  replaces the app. No more trips to GitHub for each version.
+- **Smaller downloads**, mostly on Windows and Linux: the builds leave out the parts of Qt and SciPy the app never
+  uses (and, on Windows, a 20 MB software OpenGL library), and Linux's Python library no longer carries debug symbols.
+- A normal desktop app, with no menu-bar / tray icon: on macOS it's in the Dock (closing the window keeps the GPS
+  running; click the Dock icon to bring it back, Cmd-Q to quit), on Windows and Linux in the taskbar (minimise it to
+  keep the GPS running; closing it quits).
+- The GitHub repository is now **lt2wiki/LT2Toolkit** (old links still lead there).
+- **Updating from 0.5 or earlier: install 0.6 by hand once** (it's a new app name). Your settings carry over; on macOS,
+  delete the old "LT2 Maze Nav" app and allow Screen Recording (and Accessibility, for the autopilot) for LT2 Toolkit.
+  On Windows and Linux the in-app update has only been tested by the automated build checks so far.
 
 ## What's new in 0.5.1
 
@@ -109,30 +145,30 @@ Fixes for opening Roblox's debug stats automatically:
 
 | System | File |
 |---|---|
-| macOS 12.3+ on Apple silicon (M1 or newer) | `LT2MazeNav-{{VERSION}}-macOS-arm64.dmg` |
-| Windows 10 (version 2004 or newer) / 11, 64-bit | `LT2MazeNav-{{VERSION}}-Windows-x64.zip` |
-| Linux x64, X11 session | `LT2MazeNav-{{VERSION}}-Linux-x64.tar.xz` |
+| macOS 12.3+ on Apple silicon (M1 or newer) | `LT2Toolkit-{{VERSION}}-macOS-arm64.dmg` |
+| Windows 10 (version 2004 or newer) / 11, 64-bit | `LT2Toolkit-{{VERSION}}-Windows-x64.zip` |
+| Linux x64, X11 session | `LT2Toolkit-{{VERSION}}-Linux-x64.tar.xz` |
 
 Intel Macs aren't supported (the app is only built for Apple silicon).
 
 ## First launch
 
-**macOS.** Open the `.dmg` and drag **LT2 Maze Nav** onto Applications. The app isn't notarized by Apple, so the first time macOS
+**macOS.** Open the `.dmg` and drag **LT2 Toolkit** onto Applications. The app isn't notarized by Apple, so the first time macOS
 says it can't verify it: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 Then allow **Screen Recording** (needed to see the game) and, if you want the autopilot, **Accessibility**.
-After updating to a new version, macOS may ask for these permissions again.
+After an update macOS may ask for these permissions again. Keep the app in Applications: updating in-app needs it there.
 
-**Windows.** Extract the whole zip (don't run it from inside the zip) and start `LT2MazeNav.exe` in the extracted
+**Windows.** Extract the whole zip (don't run it from inside the zip) and start `LT2Toolkit.exe` in the extracted
 folder. The app isn't code-signed, so SmartScreen may say "Windows protected your PC": click **More info → Run
-anyway**. Play Roblox in a window or in its default (borderless) full screen. The app's menu is the tray icon.
+anyway**. Play Roblox in a window or in its default (borderless) full screen.
 
-**Linux.** `tar -xJf LT2MazeNav-{{VERSION}}-Linux-x64.tar.xz` and run `LT2MazeNav/LT2MazeNav`. Needs an **X11**
+**Linux.** `tar -xJf LT2Toolkit-{{VERSION}}-Linux-x64.tar.xz` and run `LT2Toolkit/LT2Toolkit`. Needs an **X11**
 session (Wayland doesn't allow overlays over other apps) with a compositing desktop, and Roblox through Sober.
 
 ## Use
 
-Pick a destination from the menu (menu bar on macOS, tray icon on Windows / Linux), or click the minimap and then
-a spot on the big map, and drive. Keep Roblox's debug stats on screen (the app opens them: Shift+F3, Streaming page).
+Open the **GPS** tab and pick a destination (or click the minimap over Roblox, then a spot on the big map), and
+drive. Keep Roblox's debug stats on screen (the app opens them: Shift+F3, Streaming page).
 The directions and map guide you along the roads; in the maze the blue arrows show the way through whichever maze
 door is open today. **F8** turns the autopilot on and off; pressing
 W, A, S, D, an arrow key or space yourself takes back control.
@@ -141,21 +177,22 @@ W, A, S, D, an arrow key or space yourself takes back control.
 
 `SHA256SUMS.txt` lists each file's SHA-256:
 - macOS / Linux: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
-- Windows (PowerShell): `Get-FileHash .\LT2MazeNav-{{VERSION}}-Windows-x64.zip` and compare.
+- Windows (PowerShell): `Get-FileHash .\LT2Toolkit-{{VERSION}}-Windows-x64.zip` and compare.
 
 Each archive also has a Sigstore signature (`.sigstore.json`) made by the GitHub Actions build. With
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) you can check a file came from that build:
 
 ```
 cosign verify-blob <file> --bundle <file>.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/lt2wiki/LT2MazeNav/' \
+  --certificate-identity-regexp '^https://github.com/lt2wiki/LT2Toolkit/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Privacy
 
-No account, no analytics, no network access. The app
-looks at the Roblox window's picture and reads the Roblox client's log file only to tell whether you're in Lumber
+No account, no analytics. The only network access is one request to GitHub's releases API when the app starts,
+to see if there's a new version (Settings > turn it off; Check now asks on demand), and the download when you choose
+to update. The app looks at the Roblox window's picture and reads the Roblox client's log file only to tell whether you're in Lumber
 Tycoon 2; nothing is saved or sent anywhere.
 
 Not affiliated with Roblox Corporation. Use the autopilot at your own discretion.

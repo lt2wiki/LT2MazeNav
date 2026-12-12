@@ -7,8 +7,8 @@
 # Then review the draft on GitHub and publish it there (or: gh release edit <tag> --repo $REPO --draft=false).
 # Uploads only the archives, checksums and signatures (or model files) to the release.
 set -euo pipefail
-REPO="${LT2_RELEASE_REPO:-lt2wiki/LT2MazeNav}"
-SRC_REPO="${LT2_SOURCE_REPO:-lt2wiki/LT2MazeNav}"
+REPO="${LT2_RELEASE_REPO:-lt2wiki/LT2Toolkit}"
+SRC_REPO="${LT2_SOURCE_REPO:-lt2wiki/LT2Toolkit}"
 TAG="${1:?usage: tools/release.sh <vX.Y.Z | models-N>}"
 cd "$(dirname "$0")/.."
 OUT="dist/release/$TAG"

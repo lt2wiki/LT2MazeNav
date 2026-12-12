@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build a styled macOS DMG for LT2 Maze Nav.
+# Build a styled macOS DMG for LT2 Toolkit.
 # Usage: packaging/make_dmg.sh [version]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${1:-${LT2_VERSION:-0.0.0-dev}}"
-APP="dist/LT2 Maze Nav.app"
-OUT="dist/LT2MazeNav-${VERSION}-macOS-arm64.dmg"
-VOL="LT2 Maze Nav"
+APP="dist/LT2 Toolkit.app"
+OUT="dist/LT2Toolkit-${VERSION}-macOS-arm64.dmg"
+VOL="LT2 Toolkit"
 BG_SRC="packaging/dmg_bg.png"
 STAGE="$(mktemp -d /tmp/lt2dmg.XXXXXX)"
 RW="$(mktemp -u /tmp/lt2dmg-rw.XXXXXX).dmg"
@@ -47,7 +47,7 @@ tell application "Finder"
     try
       set background picture of opts to (POSIX file "$MOUNT_DIR/.background/bg.png" as alias)
     end try
-    set position of item "LT2 Maze Nav.app" of container window to {175, 210}
+    set position of item "LT2 Toolkit.app" of container window to {175, 210}
     set position of item "Applications" of container window to {495, 210}
     update without registering applications
     delay 2

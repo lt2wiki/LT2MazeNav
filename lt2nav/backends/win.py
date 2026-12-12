@@ -272,7 +272,7 @@ def exclude_from_capture(hwnd):
     return set_capture_visible(hwnd, False)
 
 
-def _set_exstyle(hwnd, add):
+def _set_exstyle(hwnd, add, remove=0):
     GWL_EXSTYLE = -20
     get = user32.GetWindowLongPtrW if hasattr(user32, "GetWindowLongPtrW") else user32.GetWindowLongW
     put = user32.SetWindowLongPtrW if hasattr(user32, "SetWindowLongPtrW") else user32.SetWindowLongW
@@ -281,7 +281,7 @@ def _set_exstyle(hwnd, add):
     put.restype = ctypes.c_ssize_t
     put.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     h = wintypes.HWND(hwnd)
-    put(h, GWL_EXSTYLE, get(h, GWL_EXSTYLE) | add)
+    put(h, GWL_EXSTYLE, (get(h, GWL_EXSTYLE) | add) & ~remove)
 
 
 WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST = 0x80000, 0x20, 0x80, 0x08000000, 0x8
@@ -298,6 +298,31 @@ def make_no_activate(hwnd):
     _set_exstyle(hwnd, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
 
 
+def focus_window(hwnd, own=False):
+    """Give hwnd the keyboard: the map window while its search box is typed in (own=True: it may be activated
+    for that long), or Roblox again afterwards. Windows only lets the foreground thread move focus, so this joins
+    its input queue for the moment."""
+    try:
+        if own:
+            _set_exstyle(hwnd, 0, WS_EX_NOACTIVATE)
+        fg = user32.GetForegroundWindow()
+        me = kernel32.GetCurrentThreadId()
+        other = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        if other and other != me:
+            user32.AttachThreadInput(me, other, True)
+        user32.SetForegroundWindow(wintypes.HWND(hwnd))
+        user32.SetFocus(wintypes.HWND(hwnd))
+        if other and other != me:
+            user32.AttachThreadInput(me, other, False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def end_focus(hwnd):
+    """The map window goes back to never taking focus."""
+    _set_exstyle(hwnd, WS_EX_NOACTIVATE)
+
+
 def place_window(hwnd, rect):
     """Put our overlay exactly over the game area (physical pixels), topmost, without activating it."""
     HWND_TOPMOST = wintypes.HWND(-1)
@@ -309,7 +334,9 @@ def place_window(hwnd, rect):
 # ------------------------------------------------------------------------------------------------ keys
 VK = {"w": (0x57,), "a": (0x41,), "s": (0x53,), "d": (0x44,), "up": (0x26,), "down": (0x28,), "left": (0x25,),
       "right": (0x27,), "space": (0x20,), "f8": (0x77,), "i": (0x49,), "esc": (0x1B,)}
-DRIVE = {"w": ("w", "up"), "s": ("s", "down"), "a": ("a", "left"), "d": ("d", "right")}
+DRIVE = {"w": ("w", "up"), "s": ("s", "down"), "a": ("a", "left"), "d": ("d", "right"),
+         # on foot A / D walk sideways and the left / right arrows turn the camera: counted apart too
+         "ka": ("a",), "kd": ("d",), "kl": ("left",), "kr": ("right",)}
 
 
 def key_down(name):
@@ -346,7 +373,8 @@ class KeySampler(threading.Thread):
             a = {k: min(1.0, v / dt) for k, v in self.acc.items()}
             self.acc = {k: 0.0 for k in DRIVE}
             self.t_last = now
-        return {"thr": a["w"] - a["s"], "steer": a["d"] - a["a"], "dt": dt, "t": now}
+        return {"thr": a["w"] - a["s"], "steer": a["d"] - a["a"], "strafe": a["kd"] - a["ka"],
+                "turn": a["kr"] - a["kl"], "dt": dt, "t": now}
 
     def stop(self):
         self._stop = True

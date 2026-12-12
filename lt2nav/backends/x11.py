@@ -110,6 +110,21 @@ def frontmost(win=None):
         return False
 
 
+def focus_window(wid, own=False):
+    """Give window wid the keyboard (the map window while its search box is typed in, Roblox again after)."""
+    try:
+        from Xlib import X
+        d = _X.d()
+        d.create_resource_object("window", int(wid)).set_input_focus(X.RevertToParent, X.CurrentTime)
+        d.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def end_focus(wid):
+    pass
+
+
 class Grabber:
     """Frames of the Roblox window at full size: a width cap shrank the debug-stats text in big windows until
     it misread (as on macOS, where frames are only brought from Retina to point size)."""
@@ -144,7 +159,9 @@ class Grabber:
 KEYSYMS = {"w": ("w",), "a": ("a",), "s": ("s",), "d": ("d",), "up": ("Up",), "down": ("Down",), "left": ("Left",),
            "right": ("Right",), "space": ("space",), "f8": ("F8",), "i": ("i",), "esc": ("Escape",),
            "shift": ("Shift_L",), "f3": ("F3",), "1": ("1",)}
-DRIVE = {"w": ("w", "up"), "s": ("s", "down"), "a": ("a", "left"), "d": ("d", "right")}
+DRIVE = {"w": ("w", "up"), "s": ("s", "down"), "a": ("a", "left"), "d": ("d", "right"),
+         # on foot A / D walk sideways and the left / right arrows turn the camera: counted apart too
+         "ka": ("a",), "kd": ("d",), "kl": ("left",), "kr": ("right",)}
 
 
 def _keycodes(name):
@@ -196,7 +213,8 @@ class KeySampler(threading.Thread):
             a = {k: min(1.0, v / dt) for k, v in self.acc.items()}
             self.acc = {k: 0.0 for k in DRIVE}
             self.t_last = now
-        return {"thr": a["w"] - a["s"], "steer": a["d"] - a["a"], "dt": dt, "t": now}
+        return {"thr": a["w"] - a["s"], "steer": a["d"] - a["a"], "strafe": a["kd"] - a["ka"],
+                "turn": a["kr"] - a["kl"], "dt": dt, "t": now}
 
     def stop(self):
         self._stop = True

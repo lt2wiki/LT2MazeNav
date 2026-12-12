@@ -11,6 +11,34 @@ from functools import lru_cache
 import numpy as np
 
 
+# ---------------------------------------------------------------------------------------------------- correlate
+def _fast_len(n):
+    """The smallest 2^a 3^b 5^c >= n (sizes the FFT handles quickly)."""
+    best = 1 << max(0, (n - 1).bit_length())
+    p5 = 1
+    while p5 < best:
+        p35 = p5
+        while p35 < best:
+            m = p35
+            while m < n:
+                m *= 2
+            best = min(best, m)
+            p35 *= 3
+        p5 *= 5
+    return best
+
+
+def correlate_valid(a, t):
+    """Cross-correlation of template t over image a at the 'valid' positions (t fully inside), by FFT: what
+    scipy.signal.fftconvolve(a, t[::-1, ::-1], mode="valid") gives, without the rest of scipy.signal."""
+    a = np.asarray(a, np.float32)
+    t = np.asarray(t, np.float32)
+    (ha, wa), (ht, wt) = a.shape, t.shape
+    shape = (_fast_len(ha + ht - 1), _fast_len(wa + wt - 1))
+    full = np.fft.irfft2(np.fft.rfft2(a, shape) * np.fft.rfft2(t[::-1, ::-1], shape), shape)
+    return full[ht - 1:ha, wt - 1:wa]
+
+
 # ---------------------------------------------------------------------------------------------------- resize
 @lru_cache(maxsize=64)
 def _area_weights(n_in, n_out):
